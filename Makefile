@@ -4,7 +4,9 @@
 #   make build-zig 本机构建 + 内嵌本机平台的 Zig 工具链（体积 +55 MB，离线可用 /zig）
 #   make debug     本机构建（带调试信息，未 strip）
 #   make test      全量测试
-#   make release   三平台 strip 构建到 dist/（默认发布流程，纯静态）
+#   make release   三平台 strip 构建到 dist/（默认发布流程，纯静态），
+#                  随后自动把 dist/ 产物打成带版本号的 tgz 放 /data/store/softs/mizar，
+#                  每个平台/架构仅保留最新两个版本（清理逻辑见 release-tgz 目标）
 #   make release-windows-both  Windows 出**两份**产物：
 #                   dist/mizar-windows-amd64.exe 官方 SDK 编（Win8.1/10/11，build: win10-native）
 #                   dist/mizar-win7.exe          补丁 SDK 编（Win7 SP1/2008 R2，build: win7-compat）
@@ -26,11 +28,15 @@
 
 BINARY  := mizar
 PKG     := ./cmd/mizar
+# 发布产物打包目录（tgz 归档存放处，每个平台/架构仅保留最新两个版本）
+SFT_DIR := /data/store/softs/mizar
+# 版本号取自 cmd/mizar/main.go 的 `var version = "vX.Y.Z"`
+VERSION := $(shell sed -n 's/^var version = "\(.*\)"/\1/p' cmd/mizar/main.go)
 LDFLAGS := -s -w
 TRIM    := -trimpath
 GOENV   := CGO_ENABLED=0 GOAMD64=v1
 
-.PHONY: all build debug dynamic test build-zig release release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-kernels zig-fetch zig-embed zig-select zig-clean
+.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-kernels zig-fetch zig-embed zig-select zig-clean
 
 all: build
 
@@ -94,6 +100,30 @@ release:
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	@echo "--- dist/ ---"
 	@ls -lh dist/ | awk '{print $$5, $$9}'
+	@$(MAKE) --no-print-directory release-tgz
+
+# ---- 把 dist/ 下每个产物打成带版本号的 tgz，放进 $(SFT_DIR)，每平台/架构只留最新两版 ----
+# 命名: mizar_v<版本>-<平台-架构>[-.exe].tgz  例如 mizar_v0.8.12-linux-arm64.tgz
+# 平台/架构键：linux-amd64 / linux-arm64 / windows-amd64.exe / win7.exe
+# 清理策略：同一键下按版本号升序排列，仅保留最后两个（最新两版），更旧的删除。
+TARBALL_KEYS := linux-amd64 linux-arm64 windows-amd64.exe win7.exe
+release-tgz:
+	@mkdir -p $(SFT_DIR)
+	@[ -n "$(VERSION)" ] || { echo "!! 无法从 cmd/mizar/main.go 解析版本号"; exit 1; }
+	@for key in $(TARBALL_KEYS); do \
+		src="dist/$(BINARY)-$$key"; \
+		[ -f "$$src" ] || continue; \
+		out="$(SFT_DIR)/$(BINARY)_$(VERSION)-$${key}.tgz"; \
+		tar -czf "$$out" -C dist "$$(basename $$src)"; \
+		printf "  打包 %-40s %5s MB\n" "$$(basename $$out)" $$(( $$(stat -c %s "$$out") / 1048576 )); \
+	done
+	@echo "--- 清理旧版本（每个平台/架构仅保留最新两个）---"
+	@for key in $(TARBALL_KEYS); do \
+		old=$$(ls -1 "$(SFT_DIR)/$(BINARY)_"*"-$${key}.tgz" 2>/dev/null | sort -V | head -n -2); \
+		if [ -n "$$old" ]; then echo "$$old" | while read -r f; do echo "  删除 $$(basename "$$f")"; rm -f "$$f"; done; fi; \
+	done
+	@echo "--- $(SFT_DIR) ---"
+	@ls -1 "$(SFT_DIR)"/*.tgz 2>/dev/null | xargs -r -n1 basename
 
 # 单平台发布：只编 linux/amd64 或 linux/arm64，各自内嵌对应 Zig。
 # 用法: make release-amd64 / make release-arm64
