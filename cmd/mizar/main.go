@@ -645,8 +645,9 @@ func main() {
 	skMode := "index"
 	skPrompt := ""
 	if cfg, err := config.Load(config.DefaultPath()); err == nil && cfg.SkillInjectIsIndex() {
-		// 系统提示只放「常驻 + 按名序前 N」——刻意不放全部：
-		// 技能会随项目数量增长，全量注入会把上下文吃光。
+		// 系统提示只放「常驻技能（always:true）+ 当前项目技能」——刻意不放全部：
+		// 技能会随项目数量增长，全量注入会把上下文吃光；开局也没有任务文本，
+		// 按名字序猜前 N 条只会引入无关条目。
 		// 与本次任务相关的那些在 Run 里按任务文本补一段（Agent.SkillRelevant）。
 		skPrompt = skm.RenderRelevant("", skOpt)
 	} else {

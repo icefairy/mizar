@@ -76,7 +76,31 @@ func TestRelevantTriggerWord(t *testing.T) {
 	}
 }
 
-// TestRelevantNoTask 无任务文本时退化为前 N（可预期）。
+// TestRelevantNoTaskOnlyAlwaysAndProject 开局只注入常驻技能与当前项目技能，
+// 不再按名字序补足 N 条——旧行为会塞进与任务无关的条目，还和本轮的相关性
+// 注入重复。
+func TestRelevantNoTaskOnlyAlwaysAndProject(t *testing.T) {
+	m := loadTestManager(t)
+	picked, hidden := m.Relevant("", RelevanceOptions{CurrentProject: "mizar"})
+	names := map[string]bool{}
+	for _, s := range picked {
+		names[s.Name] = true
+	}
+	if !names["always-handoff"] {
+		t.Error("always:true 的常驻技能应注入")
+	}
+	if !names["project-mizar"] {
+		t.Error("当前项目技能应注入")
+	}
+	if names["docker-ops"] {
+		t.Error("既非常驻也非当前项目的技能不该在开局注入")
+	}
+	if hidden != 2 {
+		t.Errorf("未列出数应为 2（docker-ops + project-feihe），got %d", hidden)
+	}
+}
+
+// TestRelevantNoTask 无任务文本时不超过上限（含常驻）。
 func TestRelevantNoTask(t *testing.T) {
 	m := loadTestManager(t)
 	picked, hidden := m.Relevant("", RelevanceOptions{MaxSkills: 2})

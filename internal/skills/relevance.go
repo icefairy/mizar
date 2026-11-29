@@ -128,8 +128,8 @@ func (s *Skill) scoreParts(taskLower string, taskTokens map[string]bool) (strong
 
 // Relevant 按任务文本挑选要注入的技能。
 //
-// 返回 (注入列表, 未列出的数量)。task 为空时退化为「返回前 N 条」（保持旧行为，
-// 因为会话刚启动时还不知道要做什么）。
+// 返回 (注入列表, 未列出的数量)。task 为空时只返回常驻技能与当前项目技能
+// （会话刚启动时还不知道要做什么，按名字序取前 N 会引入无关条目并和本轮重复）。
 func (m *Manager) Relevant(task string, opt RelevanceOptions) ([]Skill, int) {
 	all := m.All()
 	if len(all) == 0 {
@@ -159,17 +159,21 @@ func (m *Manager) Relevant(task string, opt RelevanceOptions) ([]Skill, int) {
 	}
 
 	if taskLower == "" {
-		// 无任务文本：按名字顺序取前 N（与旧行为一致，可预期）。
-		// 项目技能只放行**当前项目**的那条——项目技能是「在某项目干过活之后
-		// 自动生成的归纳」，会话开在哪个项目就该恢复哪个项目的记忆；其它项目
-		// 的塞进来只会让模型误认工作目录。有任务文本后再按相关性召回其余。
+		// 无任务文本（会话首条消息之前）：只注入**常驻技能**（always:true）与
+		// **当前项目**的项目技能，不按名字序补足 N 条。
+		// 旧行为按名字序取前 N，结果每次开局都是字母表最靠前的几条，既与任务
+		// 无关，又和本轮按相关性注入的那段重复（两段之间不去重）。
+		// 项目技能只在当前项目匹配时注入：它是「在某项目干过活之后自动生成的
+		// 归纳」，会话开在哪个项目就该恢复哪个项目的记忆；其它项目的塞进来只会
+		// 让模型误认工作目录。其余技能等有任务文本后按相关性召回，或用
+		// skill_search 检索。
 		remaining := maxN - len(picked)
 		if remaining < 0 {
 			remaining = 0
 		}
 		shown := 0
 		for i := 0; i < len(rest) && shown < remaining; i++ {
-			if isProjectSkill(rest[i]) && !projectSkillAllowed(rest[i], opt.CurrentProject, "") {
+			if !isProjectSkill(rest[i]) || !projectSkillAllowed(rest[i], opt.CurrentProject, "") {
 				continue
 			}
 			picked = append(picked, rest[i])
@@ -266,7 +270,8 @@ func min(a, b int) int {
 // RenderRelevant 渲染按相关性挑选后的技能索引段。
 //
 // 与 RenderIndex 的区别：只列 top-N 相关技能 + 一行「还有 N 个可用 skill_search 检索」。
-// task 为空时行为等同 RenderIndex 的前 N 条（会话刚起步拿不到任务文本）。
+// task 为空时只列常驻技能（always:true）与当前项目技能——会话刚起步还没任务文本，
+// 按名字序猜「相关的」只会塞进无关条目。
 func (m *Manager) RenderRelevant(task string, opt RelevanceOptions) string {
 	picked, hidden := m.Relevant(task, opt)
 	if len(picked) == 0 && hidden == 0 {

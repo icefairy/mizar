@@ -33,7 +33,7 @@ const (
 var coreToolNames = map[string]bool{
 	"bash": true, "read": true, "write": true, "edit": true,
 	"grep": true, "find": true, "ls": true, "respond": true,
-	"todo": true, "ask_user_question": true, "skill": true,
+	"todo": true, "ask_user_question": true, "skill": true, "skill_search": true,
 	"delegate_task": true, "get_subagent": true, "list_subagents": true,
 	"cancel_subagent": true, "steer_subagent": true,
 	"tool_search": true, // 索引模式的门闩，自身永远可用

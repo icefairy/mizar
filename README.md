@@ -408,6 +408,30 @@ HMEM 连接配置：环境变量 `MIZAR_HMEM_API_URL` / `MIZAR_HMEM_API_KEY` / `
 - 技能使用统计 + 周报 + 禁用功能
 - `skill_manage` 工具自动沉淀经验
 
+**注入策略（`skill_inject_mode`）**
+
+技能按「索引 + 按需读取正文」注入，避免技能库随项目数量增长把上下文吃光：
+
+| 值 | 行为 | 适用 |
+|---|---|---|
+| `index`（默认） | 系统提示只放**索引**（技能名 + 描述 + 路径），正文由模型用 `read` / `skill` 工具按需加载 | 日常使用（缓存友好） |
+| `full` | 所有技能正文全量注入系统提示 | 技能很少（<5 个）且希望模型不看工具直接知道细节 |
+
+index 模式下的具体规则：
+
+- **开局**（首条消息之前）：只注入 `always: true` 的常驻技能 + 当前项目的 `project-<目录名>` 技能。不按名字序凑数——那只会塞进无关条目，还和本轮按相关性注入的那段重复。
+- **每轮**：再按本轮任务文本打分（技能名 6 分、触发词 4 分、分类 3 分、描述词重叠 0~3 分），只补 **top-8** 相关技能；其余用一行「另有 N 个技能未列出」提示，模型需要时调 `skill_search {"query":"关键词"}` 检索。
+- **常驻**：SKILL.md frontmatter 写 `always: true` 即每轮都在视野里，适合「一直在用、错过就麻烦」的基础技能（例如 handoff、anysearch）。
+- 文件读写、文件检索、shell 是**内置工具**（`read` / `write` / `edit` / `grep` / `find` / `ls` / `bash`），始终随工具定义注入，不需要也不应该写成技能。
+- 技能增删后通过 `ReloadTools` 失效系统提示缓存；正文变化不影响索引，前缀缓存不失效。
+
+```jsonc
+// ~/.mizar/config.json
+{
+  "skill_inject_mode": "index"   // index（默认）| full
+}
+```
+
 **分类目录**（对齐 Hermes 的 `skills/<category>/<name>/SKILL.md`）：
 ```
 ~/.mizar/skills/
@@ -732,7 +756,7 @@ worktree_leave  {"path":"exp-refactor","force":true}
 照抄技能渐进披露思路，工具定义也能「按需加载」，几十个工具不再每次请求都全量注入 schema。
 
 - **开关**：`config.json` 的 `tool_inject_mode`（`full` 默认 = 现行为零破坏；`index` = 按需）。
-- **index 模式**：系统提示与发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/委派系列/tool_search），其余工具只列「名称 + 一句话描述」的静态索引（缓存友好）。
+- **index 模式**：系统提示与发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/skill_search/委派系列/tool_search），其余工具只列「名称 + 一句话描述」的静态索引（缓存友好）。
 - **tool_search**：模型需要时先调 `tool_search {"names":["db_query"]}` 或 `{"query":"数据库"}`, 加载后本会话保持可用，下一轮即可正常调用。
 - **隔离**：已加载集合随 Agent 实例（会话）隔离，Web 多会话互不串台。
 

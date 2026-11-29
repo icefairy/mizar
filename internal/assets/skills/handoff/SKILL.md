@@ -1,6 +1,7 @@
 ---
 name: handoff
 description: Use when 任务跨越会话、上下文将满、或需要把工作交给新会话/他人继续时——生成并续接交接文档。
+always: true
 ---
 
 # 交接（Handoff）
