@@ -247,6 +247,17 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 		a.OnToolExchange = func(tool, args, reason, out string, err error) {
 			exchanges = append(exchanges, agent.ToolExchangeMessages(tool, args, reason, out, err)...)
 		}
+		// 压缩记录落盘：否则退出续接时 Load 读回压缩前的全量历史，
+		// 上下文又超窗、每轮重复摘要（压缩成果只活在内存里）。
+		if *sessionID != "" {
+			a.OnCompact = func(summary string, dropped, tokensBefore int) {
+				if err := st.AppendCompaction(*sessionID, summary, dropped, tokensBefore); err != nil {
+					fmt.Printf("压缩记录落盘失败: %v\n", err)
+					return
+				}
+				fmt.Printf("✂ 上下文已压缩：摘要掉 %d 条历史消息（压缩前约 %d tokens）\n", dropped, tokensBefore)
+			}
+		}
 
 		// LLM 调用（流式）
 		var extr agent.StreamTextExtractor

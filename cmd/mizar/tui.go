@@ -1392,6 +1392,23 @@ func (m *tuiModel) startTask(input string) {
 		m.liveMu.Unlock()
 	}
 
+	// 压缩落盘 + 可见提示：压缩会摘要掉会话文件里的历史消息，必须写一条
+	// compaction 记录（否则退出续接时又把全量历史读回来，白压一遍）；
+	// 同时提示用户——此前压缩完全静默，用户只看得到「上下文: 102%」不掉，误以为没压缩。
+	m.agent.OnCompact = func(summary string, dropped, tokensBefore int) {
+		if id := m.curSessionID(); id != "" && m.store != nil {
+			if err := m.store.AppendCompaction(id, summary, dropped, tokensBefore); err != nil {
+				diag.Logf("tui", "压缩记录落盘失败: %v", err)
+			}
+		}
+		m.addChatLineAsync(chatLine{
+			role: "system",
+			content: fmt.Sprintf("✂ 上下文已压缩：摘要掉 %d 条历史消息（压缩前约 %d tokens）。本轮后续请求与状态栏按压缩后的上下文计算。",
+				dropped, tokensBefore),
+			ts: time.Now(),
+		})
+	}
+
 	// 输出截断提示：finish_reason=length 时回答被 max_tokens 砍断，看着完整实则残缺。
 	// 不提示的话用户不知道还需要说「继续」。走 err role：红色，与普通系统消息区分。
 	m.agent.OnTruncated = func(step int) {

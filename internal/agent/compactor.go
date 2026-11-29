@@ -335,6 +335,81 @@ func (c *Compactor) Compact(msgs []Message) ([]Message, error) {
 	return out, nil
 }
 
+// SegmentResult CompactSegment 的压缩结果。
+type SegmentResult struct {
+	Messages []Message // 压缩后的完整消息序列（前缀 + 摘要 + 保留段 + 段后内容）
+	NewTo    int       // 压缩后「历史段」的结束下标（供调用方更新段边界）
+	// Dropped 被摘要掉的会话消息条数（不含摘要消息本身，也不含已有的
+	// KindSummary）。调用方拿它换算会话文件里的「保留起点」。
+	Dropped   int
+	Compacted bool
+}
+
+// CompactSegment 只压缩 msgs[from:to] 这一段（通常是「本轮之前的会话历史」），
+// 段外内容原样保留：msgs[:from] + [摘要] + msgs[cut:to] + msgs[to:]。
+//
+// 为什么不压本轮：mizar 的调用方（TUI/CLI/WebUI）在 Run 返回后才把本轮
+// user + 工具交换 + reply 追加进 Initial。若切点落进本轮，压缩结果回写 Initial
+// 之后调用方又会把同一批消息追加一遍——上下文不降反升，且下一轮再次越线、
+// 再摘要一次（每轮白烧一次 LLM 调用）。
+func (c *Compactor) CompactSegment(msgs []Message, from, to int) (SegmentResult, error) {
+	res := SegmentResult{Messages: msgs, NewTo: to}
+	if c == nil || c.Summarize == nil {
+		return res, fmt.Errorf("compactor not configured")
+	}
+	if from < 0 || to > len(msgs) || from >= to {
+		return res, nil
+	}
+	cutRel := c.FindCutPoint(msgs[from:to])
+	if cutRel <= 0 {
+		return res, nil // 段内没有合法切点，原样返回
+	}
+	cut := from + cutRel
+	toSummarize := msgs[from:cut]
+	keep := msgs[cut:to]
+
+	summary, err := c.Summarize(toSummarize)
+	if err != nil {
+		return res, fmt.Errorf("summarize: %w", err)
+	}
+	summary = strings.TrimSpace(summary)
+	// 空摘要绝不能当作成功：写进会话就是「静默丢弃前面所有消息」。
+	if summary == "" {
+		return res, fmt.Errorf("summarize 返回空摘要（可能被模型输出上限截断或只产出 reasoning），放弃本次压缩")
+	}
+	// split user span：切点落在某个 user span 内部时，补一份前缀摘要。
+	if isSplitUserSpan(msgs, cut) {
+		if prefix := splitSpanPrefix(msgs, cut); len(prefix) > 0 {
+			if ps, perr := c.Summarize(prefix); perr == nil && strings.TrimSpace(ps) != "" {
+				summary = summary + "\n\n## 当前用户消息的前半段（已完成部分）\n" + strings.TrimSpace(ps)
+			}
+		}
+	}
+
+	out := make([]Message, 0, len(msgs)-len(toSummarize)+1)
+	out = append(out, msgs[:from]...)
+	out = append(out, Message{Role: RoleUser, Content: summary, Kind: KindSummary})
+	out = append(out, keep...)
+	out = append(out, msgs[to:]...)
+
+	if before, after := EstimateMessages(msgs), EstimateMessages(out); after >= before {
+		return res, fmt.Errorf("压缩后未变小（%d → %d tokens），放弃本次压缩", before, after)
+	}
+
+	dropped := 0
+	for _, m := range toSummarize {
+		if m.Kind != KindSummary {
+			dropped++
+		}
+	}
+	return SegmentResult{
+		Messages:  out,
+		NewTo:     from + 1 + len(keep),
+		Dropped:   dropped,
+		Compacted: true,
+	}, nil
+}
+
 // isSplitUserSpan 判断切点是否落在某个 user span 的内部。
 // user span = 从一条 user 消息开始，到下一个 user 消息之前的所有消息。
 // cut 指向 span 内部（即 cut 往前找最近的一条 user 消息之后还有内容被切走）时为 true。
@@ -343,12 +418,13 @@ func isSplitUserSpan(msgs []Message, cut int) bool {
 		return false
 	}
 	// 切点本身就是 user 消息 → 正好切在 span 边界，不是 split
-	if msgs[cut].Role == RoleUser && msgs[cut].Kind != KindToolResult {
+	if msgs[cut].Role == RoleUser && msgs[cut].Kind != KindToolResult && msgs[cut].Kind != KindSummary {
 		return false
 	}
-	// 从 cut 往前找该 span 的起始 user 消息
+	// 从 cut 往前找该 span 的起始 user 消息（摘要消息不是 span 起点，
+	// 否则会把上一份摘要再摘要一遍）
 	for i := cut - 1; i >= 0; i-- {
-		if msgs[i].Role == RoleUser && msgs[i].Kind != KindToolResult {
+		if msgs[i].Role == RoleUser && msgs[i].Kind != KindToolResult && msgs[i].Kind != KindSummary {
 			return true // 找到 span 起点，且它 < cut → 该 span 被切开
 		}
 	}
@@ -359,7 +435,7 @@ func isSplitUserSpan(msgs []Message, cut int) bool {
 func splitSpanPrefix(msgs []Message, cut int) []Message {
 	start := -1
 	for i := cut - 1; i >= 0; i-- {
-		if msgs[i].Role == RoleUser && msgs[i].Kind != KindToolResult {
+		if msgs[i].Role == RoleUser && msgs[i].Kind != KindToolResult && msgs[i].Kind != KindSummary {
 			start = i
 			break
 		}

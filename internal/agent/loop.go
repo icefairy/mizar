@@ -686,13 +686,16 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			msgs = append(msgs, Message{Role: RoleSystem, Content: rel})
 		}
 	}
+	// histStart/histEnd 标出「会话历史」在 msgs 中的区间（msgs[histStart:histEnd]）。
+	// 前缀（system/时间提示/技能）不可压缩；后缀（本轮 user + 工具交换）由调用方
+	// 在 Run 返回后追加进 Initial，压缩范围必须避开它——否则压缩成果回写 Initial
+	// 后调用方又追加一遍，越压越大（详见 CompactSegment）。
+	histStart := len(msgs)
 	msgs = append(msgs, a.Initial...)
 	// 注意：这里**不做** system 合并。内部序列保留多条 system（主提示词/时间上下文/
 	// 技能/压缩摘要），因为 Hook 注入、时间提示位置等语义都依赖它们各自独立存在。
 	// 合并发生在出口——llm.encodeMessagesWithImages 里统一收口，保证真正发出去的
 	// 请求「有且仅有一条 system 且在第一条」（严格 vLLM 的硬约束）。
-	// histLen 记录「会话消息」在 msgs 中的结束位置（前缀 + Initial 之后），
-	// 供压缩回调把切点换算成会话消息条数。
 	histEnd := len(msgs)
 	turnMsg := Message{Role: RoleUser, Content: task}
 	if clock != "" {
@@ -761,35 +764,46 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			if a.Compactor.ShouldCompact(est) {
 				a.log("%s", q.FormatLog("compact", "est=", fmt.Sprintf("%d", est), " step=", fmt.Sprintf("%d", qc.Step)))
 				a.Hooks.fireCompactionBefore(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, EstTokens: est, Messages: msgs}, a.logf)
-				// 先算切点（纯函数，与 Compact 内部一致），供落盘记录保留边界。
-				cut := a.Compactor.FindCutPoint(msgs)
-				// 只有切点有效时才算真正压缩；否则 Compact 原样返回，
-				// 此时不能说「压缩成功」（否则日志 token 不变却显示 result，误导排查）。
-				compacted := cut > 0
-				var err error
-				if compacted {
-					msgs, err = a.Compactor.Compact(msgs)
-					if err != nil {
-						a.log("%s", q.FormatLog("compact_fail", "err=", err.Error()))
-						compacted = false
-					}
+				compacted := false
+				dropped := 0
+				// ① 先压「本轮之前的会话历史」——这是唯一能安全回写 Initial 的范围。
+				res, err := a.Compactor.CompactSegment(msgs, histStart, histEnd)
+				if err != nil {
+					a.log("%s", q.FormatLog("compact_fail", "err=", err.Error()))
+				} else if res.Compacted {
+					msgs = res.Messages
+					histEnd = res.NewTo
+					compacted = true
+					dropped = res.Dropped
+					// 回写会话历史：调用方（TUI/CLI）在 Run 返回后是在 Initial 上追加本轮消息，
+					// 状态栏也读 Initial。不回写的话压缩成果只活在本次 Run 的局部 msgs 里——
+					// 用户看到「上下文 102% 却一直不压缩」，且每轮白烧一次摘要调用。
+					a.Initial = append([]Message(nil), msgs[histStart:histEnd]...)
 				} else {
-					// 无可用切点：消息结构不允许切分（保留预算内全是不可切消息）。
-					a.log("%s", q.FormatLog("compact_skip", "reason=", "no-cut-point", "est=", fmt.Sprintf("%d", est)))
+					// ② 历史段没有合法切点（如首次对话就单轮超窗）：退回压整段。
+					// 本轮消息会被调用方重新追加，所以这里不回写 Initial，只保证本次请求不超窗。
+					full := a.Compactor.FindCutPoint(msgs)
+					if full > 0 {
+						if out, cerr := a.Compactor.Compact(msgs); cerr != nil {
+							a.log("%s", q.FormatLog("compact_fail", "err=", cerr.Error()))
+						} else {
+							msgs = out
+							// 整段压缩后 [system, 摘要, 保留段] 已无法区分「历史」与「本轮」，
+							// 会话段边界作废：本次 Run 不再回写 Initial，后续只走整段兜底。
+							histStart, histEnd = 1, 1
+							compacted = true
+							a.log("%s", q.FormatLog("compact_scope", "reason=", "history-empty-or-no-cut", "note=", "本轮消息不并入会话历史"))
+						}
+					} else {
+						// 无可用切点：消息结构不允许切分（保留预算内全是不可切消息）。
+						a.log("%s", q.FormatLog("compact_skip", "reason=", "no-cut-point", "est=", fmt.Sprintf("%d", est)))
+					}
 				}
 				if compacted {
 					a.log("%s", q.FormatLog("compact", "result=", fmt.Sprintf("%d msgs, %d tokens", len(msgs), EstimateMessages(msgs))))
-					// 真正瘦身了才落盘压缩记录。
-					if a.OnCompact != nil && len(msgs) > 0 {
-						// cut 是 msgs 下标；换算成「被摘要掉的会话消息条数」：
-						// 只有落在会话消息区间（≤histEnd）的部分才计入文件位置。
-						dropped := cut
-						if dropped > histEnd {
-							dropped = histEnd
-						}
-						if dropped > 0 {
-							a.OnCompact(summaryOf(msgs), dropped, est)
-						}
+					// 真正瘦身了才落盘压缩记录（只有历史段压缩的 dropped 才能对齐会话文件下标）。
+					if a.OnCompact != nil && dropped > 0 {
+						a.OnCompact(summaryOf(msgs), dropped, est)
 					}
 				}
 				// H-2：压缩会摘要掉 todo 工具的历史结果，模型随即「忘记」未完成项。
@@ -877,6 +891,9 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			if isContextOverflow(llmErr) {
 				a.log("%s", q.FormatLog("llm_overflow", "err=", truncate(llmErr.Error(), 100)))
 				a.overflowCount++
+				// 兜底压缩/裁剪会打乱 msgs 下标，历史段边界随之失效：本次 Run
+				// 不再回写 Initial（否则会把裁剪后的残留当「历史」写回去）。
+				histStart, histEnd = 1, 1
 				if a.Compactor != nil {
 					est := EstimateMessages(msgs)
 					// 三级降级，按「同一轮 Run 内的溢出次数」推进，避免第一步反复
