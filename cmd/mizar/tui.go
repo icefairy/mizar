@@ -2406,7 +2406,9 @@ func (m *tuiModel) submitInput(s string) {
 		return
 	}
 
-	if strings.HasPrefix(s, "/") {
+	// 以 "/" 开头不一定是命令："/data/xxx/xxx 看看…" 这类路径消息要照常
+	// 交给 Agent，否则会被当成未知命令吞掉。
+	if strings.HasPrefix(s, "/") && m.agent.Commands.LooksLikeCommand(s) {
 		// 在会话里先显示用户输入的斜杠命令
 		m.addChatLine(chatLine{role: "user", content: s, ts: time.Now()})
 		// /quit 与 /exit 在命令分发之前拦截：先把续接提示渲染进对话列表，
@@ -2446,6 +2448,10 @@ func (m *tuiModel) submitInput(s string) {
 			}
 			m.openModelPicker()
 			return
+		}
+		// 慢命令先给一句即时反馈（/model 这类直接弹选择器的走不到这里）
+		if ack := m.agent.Commands.Ack(s); ack != "" {
+			m.addChatLine(chatLine{role: "cmd", content: ack, ts: time.Now()})
 		}
 		// 异步执行命令，避免网络IO（如 /model）阻塞主线程
 		ch := m.agent.Commands.DispatchAsync(s, 5*time.Second)
@@ -3276,6 +3282,9 @@ func classicFallback(a *agent.Agent, st *session.Store, sessionID *string) {
 			break
 		}
 		if strings.HasPrefix(line, "/") {
+			if ack := a.Commands.Ack(line); ack != "" {
+				fmt.Println(ack)
+			}
 			if handled, out, err := a.Commands.Dispatch(line); handled {
 				if err != nil {
 					fmt.Printf("命令错误: %v\n", err)

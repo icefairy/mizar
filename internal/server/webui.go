@@ -508,7 +508,8 @@ func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 
 // dispatchWebCommand 尝试把消息当作斜杠命令执行。
 // 命中返回（输出文本, true）；非命令返回 ("", false)。
-// 未知命令也返回 true（提示「未知命令」），避免把 /xxx 当普通消息误发 LLM。
+// 未知命令也返回 true（提示「未知命令」），避免把 /xxx 当普通消息误发 LLM；
+// 但 "/data/xxx/xxx 看看…" 这类以路径开头的消息不算命令（见 CommandRegistry.parseCommandLine）。
 // convID 用于需要操作当前会话历史的命令（如 /compact）。
 func (s *Server) dispatchWebCommand(msg, convID string) (string, bool) {
 	trimmed := strings.TrimSpace(msg)
@@ -517,6 +518,10 @@ func (s *Server) dispatchWebCommand(msg, convID string) (string, bool) {
 	}
 	if s.agent == nil || s.agent.Commands == nil {
 		return "", false
+	}
+	// 慢命令先推一条即时提示（前端把 notice 渲染成系统行），避免界面长时间无反馈。
+	if ack := s.agent.Commands.Ack(trimmed); ack != "" && convID != "" {
+		s.emit(map[string]any{"type": "event", "event": "notice", "conversation_id": convID, "text": ack})
 	}
 	// /compact 特判：Web 的会话历史在 webStore，需压缩当前会话并回写，
 	// 而不是操作 agent 内存里的 a.Initial（那是 TUI/单会话语义）。

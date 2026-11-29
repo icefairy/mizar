@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +29,10 @@ type Command struct {
 	// Timeout 该命令的执行超时；0=沿用 DispatchAsync 调用方的默认值。
 	// 走 LLM/网络的慢命令（如 compact）应设大值。
 	Timeout time.Duration
+	// Ack 命令开始执行前立即回给用户的提示（空=不提示）。
+	// 只给「要等一会儿才有输出」的命令设（如 /compact、/handoff、网络检查）；
+	// 立刻弹出选择器或秒回的命令不要设，否则只是噪音。
+	Ack string
 }
 
 // CommandRegistry 斜杠命令注册表（线程安全）。
@@ -112,18 +117,68 @@ func (r *CommandRegistry) Help() string {
 	return sb.String()
 }
 
+// parseCommandLine 判断一行输入是不是内部命令，并拆出命令名与参数。
+//
+// 以 "/" 开头**不等于**命令：用户经常直接贴绝对路径，例如
+// "/data/xxx/xxx 这个项目看看有没有远端 git 更新"。命令名只取首段，
+// 因此首段含路径分隔符（"data/xxx/xxx"）、或本身就是磁盘上存在的路径时，
+// 按普通消息处理，交给 Agent 而不是报「未知命令」。
+func (r *CommandRegistry) parseCommandLine(line string) (name, args string, isCmd bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "/") {
+		return "", "", false
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return "", "", false
+	}
+	name = strings.TrimPrefix(fields[0], "/")
+	if len(fields) > 1 {
+		args = strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+	}
+	if name == "help" {
+		return name, args, true
+	}
+	if _, ok := r.Get(name); ok {
+		return name, args, true
+	}
+	// 未注册：先排除「看起来像路径」的输入。
+	if strings.ContainsAny(name, "/\\") {
+		return name, args, false
+	}
+	if st, err := os.Stat(fields[0]); err == nil && st != nil {
+		return name, args, false
+	}
+	// 剩下的当命令处理：多半是拼写错误，给出「未知命令」比静默发给模型更有用。
+	return name, args, true
+}
+
+// LooksLikeCommand 报告一行输入是否会被当作内部命令。
+// 供 TUI 等入口在走命令分支前区分「/data/xxx 看看…」这类普通消息。
+func (r *CommandRegistry) LooksLikeCommand(line string) bool {
+	_, _, ok := r.parseCommandLine(line)
+	return ok
+}
+
+// Ack 返回命令的即时提示文本（未命中命令或命令未设置 Ack 时为空）。
+// 调用方应在真正执行前先展示它，避免慢命令让用户以为没反应。
+func (r *CommandRegistry) Ack(line string) string {
+	name, _, ok := r.parseCommandLine(line)
+	if !ok {
+		return ""
+	}
+	if c, ok := r.Get(name); ok {
+		return c.Ack
+	}
+	return ""
+}
+
 // Dispatch 解析并执行 "/name args" 行。非命令行返回 (false, "", nil)。
 // 注意：Run 回调必须快速返回，不可阻塞主事件循环（网络请求请放 goroutine）。
 func (r *CommandRegistry) Dispatch(line string) (handled bool, out string, err error) {
-	trimmed := strings.TrimSpace(line)
-	if !strings.HasPrefix(trimmed, "/") {
+	name, args, isCmd := r.parseCommandLine(line)
+	if !isCmd {
 		return false, "", nil
-	}
-	fields := strings.Fields(trimmed)
-	name := strings.TrimPrefix(fields[0], "/")
-	args := ""
-	if len(fields) > 1 {
-		args = strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
 	}
 	if name == "help" {
 		// 优先执行注册的 help 命令（描述更完整）；未注册时回退兜底文本。
@@ -158,16 +213,10 @@ func (r *CommandRegistry) DispatchAsync(line string, timeout time.Duration) <-ch
 		defer func() {
 			ch <- result
 		}()
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, "/") {
+		name, args, isCmd := r.parseCommandLine(line)
+		if !isCmd {
 			result.Handled = false
 			return
-		}
-		fields := strings.Fields(trimmed)
-		name := strings.TrimPrefix(fields[0], "/")
-		args := ""
-		if len(fields) > 1 {
-			args = strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
 		}
 		if name == "help" {
 			if c, ok := r.Get("help"); ok && c.Run != nil {

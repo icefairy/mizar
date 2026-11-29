@@ -1010,6 +1010,9 @@
       // 服务端本轮结束。若本页没有对应的 pending 请求（页面曾在后台被杀/刷新，
       // 或任务由别的标签页发起），就刷新历史把最终答复拉下来。
       if (forCurrent) onRunDoneRemote(evConv);
+    } else if (m.event === "notice") {
+      // 命令的即时反馈（如「收到压缩指令，正在执行…」）
+      if (forCurrent) addMsg("sys", "系统", m.text);
     } else if (m.event === "ask_user") {
       showAsk(m.id, m.questions, m.conversation_id);
     } else if (m.event === "ask_close") {

@@ -1092,6 +1092,7 @@ func main() {
 	a.Commands.Register(agent.Command{
 		Name:        "handoff",
 		Description: "生成交接文档 handoff.md（含当前任务、最近对话与工具轨迹；/handoff [备注/下一步]）",
+		Ack:         "收到交接指令，正在生成 handoff.md…",
 		Run: func(args string) (string, error) {
 			return writeHandoff(wd, args, a), nil
 		},
@@ -1230,6 +1231,7 @@ func main() {
 	a.Commands.Register(agent.Command{
 		Name:        "reload",
 		Description: "重载 ~/.mizar/config.json 与插件（/reload）",
+		Ack:         "正在重载配置与插件…",
 		Run: func(args string) (string, error) {
 			cfg, err := config.Load(config.DefaultPath())
 			if err != nil || cfg.BaseURL == "" {
@@ -1819,6 +1821,7 @@ func main() {
 		Name:        "checkupdate",
 		Description: "检查是否有新版本（/checkupdate，只提醒不自动更新）",
 		Timeout:     45 * time.Second,
+		Ack:         "正在检查更新…",
 		Run: func(args string) (string, error) {
 			info, err := fetchSiteInfo(updateSiteURL, 20*time.Second)
 			return formatUpdateReport(version, info, err), nil
@@ -1828,6 +1831,7 @@ func main() {
 		Name:        "chat",
 		Description: "裸聊：不注入任何提示词直接问模型（/chat <内容>，不带会话历史、不落盘）",
 		Timeout:     10 * time.Minute,
+		Ack:         "正在请求模型…",
 		Run: func(args string) (string, error) {
 			q := strings.TrimSpace(args)
 			if q == "" {
@@ -2062,6 +2066,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 	a.Commands.Register(agent.Command{
 		Name:        "search",
 		Description: "跨会话全文搜索（/search <关键词> ｜ /search 列出已索引会话）。会话内容按 FTS5 增量索引，中文/英文可搜",
+		Ack:         "正在检索会话…",
 		Run: func(args string) (string, error) {
 			if ssIdx == nil {
 				return "", fmt.Errorf("会话搜索索引不可用（见启动日志）")
@@ -2120,6 +2125,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 	a.Commands.Register(agent.Command{
 		Name:        "export",
 		Description: "把当前会话导出为自包含 HTML（/export [输出路径]，默认 ~/mizar-session-<id>.html）",
+		Ack:         "正在导出会话 HTML…",
 		Run: func(args string) (string, error) {
 			out := strings.TrimSpace(args)
 			sid := *sessionID
@@ -2290,6 +2296,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		Name:        "compact",
 		Description: "压缩上下文（/compact 或 /compact <摘要指引>）",
 		Timeout:     10 * time.Minute,
+		Ack:         "收到压缩指令，正在压缩上下文…",
 		Run: func(args string) (string, error) {
 			if a.Compactor == nil {
 				return "✗ 会话压缩未启用（启动时使用了 --no-compact）", nil

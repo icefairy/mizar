@@ -227,7 +227,10 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 			return
 		}
 
-		// 斜杠命令分发
+		// 斜杠命令分发。慢命令先给一句即时反馈，避免用户以为没反应。
+		if ack := a.Commands.Ack(trimmed); ack != "" {
+			fmt.Println(ack)
+		}
 		if handled, out, err := a.Commands.Dispatch(trimmed); handled {
 			if err != nil {
 				fmt.Printf("命令错误: %v\n", err)
