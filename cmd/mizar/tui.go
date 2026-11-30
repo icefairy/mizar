@@ -2975,7 +2975,7 @@ func (m *tuiModel) openModelPicker() {
 	m.addChatLine(chatLine{role: "system", content: "正在获取模型清单…", ts: time.Now()})
 	go func() {
 		baseURL, apiKey := m.agent.LLMInfo()
-		models, err := config.ListModels(baseURL, apiKey)
+		models, err := config.ListModels(baseURL, apiKey, m.agent.LLMUserAgent())
 		m.app.QueueUpdateDraw(func() {
 			if err != nil {
 				m.addChatLine(chatLine{role: "err", content: fmt.Sprintf("获取模型清单失败: %v（可 /model <名称> 直接指定）", err), ts: time.Now()})

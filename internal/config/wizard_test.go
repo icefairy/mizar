@@ -53,13 +53,13 @@ func TestWizardFlow(t *testing.T) {
 			return line, nil
 		},
 		save: func() error { return nil },
-		listModels: func(baseURL, apiKey string) ([]string, error) {
+		listModels: func(baseURL, apiKey, userAgent string) ([]string, error) {
 			return []string{"mock-model", "other-model"}, nil
 		},
-		probeThinking: func(baseURL, apiKey, model string) (bool, error) {
+		probeThinking: func(baseURL, apiKey, model, userAgent string) (bool, error) {
 			return true, nil
 		},
-		probeContext: func(baseURL, model string) int {
+		probeContext: func(baseURL, model, userAgent string) int {
 			return 256000
 		},
 	}

@@ -109,10 +109,11 @@ func parseTimeoutSeconds(raw json.RawMessage) (int, error) {
 
 // MCPRegistry 持有已初始化的 MCP server 连接（惰性创建）。
 type MCPRegistry struct {
-	mu      sync.Mutex
-	conf    []MCPServerConf
-	clients map[string]*mcpClient
-	timeout time.Duration
+	mu        sync.Mutex
+	conf      []MCPServerConf
+	clients   map[string]*mcpClient
+	timeout   time.Duration
+	userAgent string
 }
 
 type mcpClient struct {
@@ -123,6 +124,17 @@ type mcpClient struct {
 // NewMCPRegistry 用配置创建注册表。nil/空配置时 mcp_call 报"未配置"。
 func NewMCPRegistry(conf []MCPServerConf) *MCPRegistry {
 	return &MCPRegistry{conf: conf, clients: make(map[string]*mcpClient), timeout: 30 * time.Second}
+}
+
+// SetUserAgent 设置 HTTP 类 MCP server 的自定义 User-Agent（空=Go 默认）。
+// 对之后新建/重建的连接生效；已建立的连接不主动断开。
+func (r *MCPRegistry) SetUserAgent(ua string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.userAgent = strings.TrimSpace(ua)
+	r.mu.Unlock()
 }
 
 // Close 关闭全部已建立的连接。
@@ -248,6 +260,9 @@ func (r *MCPRegistry) get(name string, ctx context.Context) (*mcpClient, error) 
 	var err error
 	if conf.URL != "" {
 		tr = mcp.NewHTTPTransportWithHeaders(conf.URL, r.timeout, conf.Headers)
+		if ht, ok := tr.(*mcp.HTTPTransport); ok {
+			ht.SetUserAgent(r.userAgent)
+		}
 	} else if conf.Command != "" {
 		cmdArgs := append([]string{}, conf.Args...)
 		tr, err = mcp.NewStdioTransport(ctx, conf.Command, cmdArgs...)

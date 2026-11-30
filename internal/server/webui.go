@@ -962,7 +962,7 @@ func (s *Server) applySettings(v webSettings) {
 // handleModelsList GET /web/api/models → 从供应商拉取可用模型清单
 func (s *Server) handleModelsList(w http.ResponseWriter, r *http.Request) {
 	baseURL, apiKey := s.agent.LLMInfo()
-	models, err := config.ListModels(baseURL, apiKey)
+	models, err := config.ListModels(baseURL, apiKey, s.agent.LLMUserAgent())
 	if err != nil {
 		// 拉取失败不阻断：返回当前模型 + 错误提示
 		writeJSON(w, http.StatusOK, map[string]any{

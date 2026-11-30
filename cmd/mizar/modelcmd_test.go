@@ -271,7 +271,7 @@ func TestModelCommandIntegrationWithRealProvider(t *testing.T) {
 	var persisted string
 	cmd := newModelCommand(
 		"desc",
-		func() ([]string, error) { return config.ListModels(srv.URL+"/v1", "k") },
+		func() ([]string, error) { return config.ListModels(srv.URL+"/v1", "k", "") },
 		func() string { return "alpha-1" },
 		func(name string) (string, error) {
 			persisted = name

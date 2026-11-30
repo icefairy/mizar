@@ -159,6 +159,46 @@ func TestHTTPFullFlow(t *testing.T) {
 	}
 }
 
+// TestHTTPTransportUserAgent 自定义 UA 注入 HTTP MCP 请求；显式 headers 优先级更高。
+func TestHTTPTransportUserAgent(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("User-Agent"))
+		var req map[string]any
+		json.NewDecoder(r.Body).Decode(&req)
+		id, _ := req["id"].(float64)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": int64(id),
+			"result": map[string]any{"protocolVersion": "2025-03-26"},
+		})
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tr := NewHTTPTransport(srv.URL, 5*time.Second)
+	defer tr.Close()
+	tr.SetUserAgent("MizarUA/1.0")
+	if err := NewClient("ua", "test", "0.1").Initialize(ctx, tr); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "MizarUA/1.0" {
+		t.Fatalf("UA = %v, want [MizarUA/1.0]", got)
+	}
+
+	tr2 := NewHTTPTransportWithHeaders(srv.URL, 5*time.Second, map[string]string{"User-Agent": "Explicit/1"})
+	defer tr2.Close()
+	tr2.SetUserAgent("MizarUA/1.0")
+	if err := NewClient("ua2", "test", "0.1").Initialize(ctx, tr2); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1] != "Explicit/1" {
+		t.Fatalf("explicit header should win, got %v", got)
+	}
+}
+
 func TestExtractSSE(t *testing.T) {
 	sse := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":false}}\n"
 	out := extractSSEData([]byte(sse))

@@ -353,6 +353,15 @@ func (a *Agent) LLMInfo() (string, string) {
 	return "", ""
 }
 
+// LLMUserAgent 返回底层 LLM 的自定义 User-Agent（空=Go 默认）。
+// 模型清单等旁路请求复用同一 UA，保证网关侧看到的客户端标识一致。
+func (a *Agent) LLMUserAgent() string {
+	if lm, ok := a.LLM.(interface{ UserAgent() string }); ok {
+		return lm.UserAgent()
+	}
+	return ""
+}
+
 // stableBasePrompt 系统提示的稳定前缀（identity + 工作方法 + 搜索定位）。
 // 跨会话不变，保证 prefix cache 命中。
 const stableBasePrompt = `你是开阳(Mizar) Agent，一个自举的编码智能体。你通过调用工具帮助用户完成任务。

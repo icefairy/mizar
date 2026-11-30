@@ -1,3 +1,16 @@
+## [未发布] — 2026-11-30 自定义 User-Agent 覆盖模型探测、MCP 与插件请求
+
+### 🐛 修复
+
+- **自定义 UA 此前只作用于 LLM 对话请求**：`/model` 拉模型清单、上下文窗口/思考模式探测、
+  HTTP 类 MCP server、插件 `http_request/http_get/http_post`、`/checkupdate` 仍以
+  Go 默认 UA 出站，网关侧看到的客户端标识不一致，按 UA 做识别/限流的网关会出现「对话正常、
+  列模型被拒」这类割裂现象。
+- 现在上述路径统一读取当前 `user_agent` 配置：`config.ListModels / ProbeContextWindow /
+  ProbeThinking` 增加 UA 参数；`MCPRegistry.SetUserAgent` 与 `mcp.HTTPTransport.SetUserAgent`
+  把 UA 注入 MCP 请求（显式配置的 headers 仍可覆盖）；插件 HTTP 与检查更新跟随主客户端 UA。
+- `/config user_agent`、`/reload` 改动后即时同步到 MCP 注册表，无需重启。
+
 ## [未发布] — 2026-11-30 内置浏览器驱动（browser_use 插件）
 
 ### ✨ 新增

@@ -426,12 +426,17 @@ func main() {
 	// browser_open/goto/eval/click/type/snapshot/html/screenshot/tabs/new_tab/wait/close
 	host.BrowserBridge = engine.NewBrowserBridge()
 	// 插件 HTTP 能力：统一 http_request(method,url,body,headers) + 薄封装 http_get/http_post
+	// llmUA 在 client 创建后绑定，插件出站请求默认带同一个自定义 UA（显式 headers 可覆盖）。
+	llmUA := func() string { return "" }
 	httpDo := func(method, url, body, headersJSON string) (string, error) {
 		req, err := http.NewRequest(method, url, strings.NewReader(body))
 		if err != nil {
 			return "", err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if ua := llmUA(); ua != "" {
+			req.Header.Set("User-Agent", ua)
+		}
 		if headersJSON != "" {
 			var hdr map[string]string
 			if err := json.Unmarshal([]byte(headersJSON), &hdr); err != nil {
@@ -464,7 +469,10 @@ func main() {
 	if cfg, err := config.Load(config.DefaultPath()); err == nil {
 		client.SetThinkingLevel(cfg.ThinkingStr())
 		client.SetUserAgent(cfg.UserAgent)
+		mcpReg.SetUserAgent(cfg.UserAgent)
 	}
+	// 每次调用时读取当前客户端 UA：/config、/provider 等切换后无需重新绑定。
+	llmUA = func() string { return client.UserAgent() }
 	host.LLMChat = func(messagesJSON string) (string, error) {
 		var msgs []agent.Message
 		if err := json.Unmarshal([]byte(messagesJSON), &msgs); err != nil {
@@ -1160,7 +1168,7 @@ func main() {
 	// TUI 下输入 /model 会额外弹出 ↑↓ 选择器（见 tui.go 的 modelPickerActive 分支）。
 	a.Commands.Register(newModelCommand(
 		"查看/列出模型（/model 列出供应商可用模型，TUI 下可 ↑↓ 选择）或切换（/model <name>）",
-		func() ([]string, error) { return config.ListModels(client.BaseURL, client.APIKey) },
+		func() ([]string, error) { return config.ListModels(client.BaseURL, client.APIKey, client.UserAgent()) },
 		func() string { return client.Model },
 		func(name string) (string, error) {
 			old := client.Model
@@ -1245,6 +1253,7 @@ func main() {
 			client.APIKey = cfg.APIKey
 			client.Model = cfg.Model
 			client.SetUserAgent(cfg.UserAgent)
+			runtimeMCPRegistry.SetUserAgent(cfg.UserAgent)
 			if cfg.ThinkingStr() != "off" {
 				client.SetThinkingLevel(cfg.ThinkingStr())
 			} else {
@@ -1826,7 +1835,7 @@ func main() {
 		Timeout:     45 * time.Second,
 		Ack:         "正在检查更新…",
 		Run: func(args string) (string, error) {
-			info, err := fetchSiteInfo(updateSiteURL, 20*time.Second)
+			info, err := fetchSiteInfo(updateSiteURL, 20*time.Second, client.UserAgent())
 			return formatUpdateReport(version, info, err), nil
 		},
 	})
@@ -1936,6 +1945,7 @@ func main() {
 					return "", fmt.Errorf("user_agent 不能包含换行符")
 				}
 				client.SetUserAgent(ua)
+				runtimeMCPRegistry.SetUserAgent(ua)
 				cfg.UserAgent = ua
 				if err := config.Save(config.DefaultPath(), cfg); err != nil {
 					return "", fmt.Errorf("持久化失败: %v", err)
@@ -2472,6 +2482,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				_, cancel := ctxpkg.WithTimeout(ctxpkg.Background(), timeout)
 				defer cancel()
 				reg := engine.NewMCPRegistry([]engine.MCPServerConf{*found})
+				reg.SetUserAgent(client.UserAgent())
 				defer reg.Close()
 				fn := reg.CallFn()
 				// 尝试列出工具（通过调用一个特殊工具名触发）

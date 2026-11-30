@@ -85,9 +85,17 @@ func semverParts(v string) [3]int {
 }
 
 // fetchSiteInfo 拉取主页并解析，带超时保护。
-func fetchSiteInfo(url string, timeout time.Duration) (siteInfo, error) {
+// userAgent 为空时使用 Go 默认 UA。
+func fetchSiteInfo(url string, timeout time.Duration, userAgent string) (siteInfo, error) {
 	cli := &http.Client{Timeout: timeout}
-	resp, err := cli.Get(url)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return siteInfo{}, err
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
 		return siteInfo{}, err
 	}

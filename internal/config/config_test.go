@@ -72,7 +72,7 @@ func TestListModels(t *testing.T) {
 		})
 	}))
 	defer ts.Close()
-	models, err := ListModels(ts.URL+"/v1", "sk-test")
+	models, err := ListModels(ts.URL+"/v1", "sk-test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,17 +93,17 @@ func TestProbeContextWindow(t *testing.T) {
 		})
 	}))
 	defer ts.Close()
-	if got := ProbeContextWindow(ts.URL+"/v1", "big-model"); got != 524288 {
+	if got := ProbeContextWindow(ts.URL+"/v1", "big-model", ""); got != 524288 {
 		t.Fatalf("meta context = %d, want 524288", got)
 	}
 
 	// 2. 预置表命中
-	if got := ProbeContextWindow("http://127.0.0.1:1/v1", "deepseek-v4-flash"); got != 1000000 {
+	if got := ProbeContextWindow("http://127.0.0.1:1/v1", "deepseek-v4-flash", ""); got != 1000000 {
 		t.Fatalf("known model context = %d, want 1000000", got)
 	}
 
 	// 3. 未知模型回退默认
-	if got := ProbeContextWindow("http://127.0.0.1:1/v1", "unknown-model"); got != DefaultContextWindow {
+	if got := ProbeContextWindow("http://127.0.0.1:1/v1", "unknown-model", ""); got != DefaultContextWindow {
 		t.Fatalf("fallback context = %d, want %d", got, DefaultContextWindow)
 	}
 }
@@ -120,7 +120,7 @@ func TestProbeThinking(t *testing.T) {
 		})
 	}))
 	defer ts.Close()
-	if ok, err := ProbeThinking(ts.URL+"/v1", "sk-test", "test-model"); err != nil || !ok {
+	if ok, err := ProbeThinking(ts.URL+"/v1", "sk-test", "test-model", ""); err != nil || !ok {
 		t.Fatalf("thinking probe = %v, %v; want true, nil", ok, err)
 	}
 
@@ -130,8 +130,44 @@ func TestProbeThinking(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "thinking not supported"}})
 	}))
 	defer ts2.Close()
-	if ok, err := ProbeThinking(ts2.URL+"/v1", "sk-test", "test-model"); err != nil || ok {
+	if ok, err := ProbeThinking(ts2.URL+"/v1", "sk-test", "test-model", ""); err != nil || ok {
 		t.Fatalf("thinking probe = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// TestProbesApplyUserAgent 模型清单/上下文/思考探测同样带自定义 UA，
+// 避免 /model 列表与探测请求仍以 Go 默认 UA 打到网关。
+func TestProbesApplyUserAgent(t *testing.T) {
+	const want = "MizarProbe/1.0"
+	var got []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("User-Agent"))
+		if r.URL.Path == "/v1/models" {
+			json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"id": "m", "context_window": 8000}},
+			})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "hi"}}},
+		})
+	}))
+	defer ts.Close()
+
+	if _, err := ListModels(ts.URL+"/v1", "k", want); err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	_ = ProbeContextWindow(ts.URL+"/v1", "m", want)
+	if ok, err := ProbeThinking(ts.URL+"/v1", "k", "m", want); err != nil || !ok {
+		t.Fatalf("ProbeThinking = %v, %v", ok, err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("requests = %d, want 3", len(got))
+	}
+	for i, ua := range got {
+		if ua != want {
+			t.Errorf("request %d UA = %q, want %q", i, ua, want)
+		}
 	}
 }
 

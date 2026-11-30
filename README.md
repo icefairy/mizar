@@ -842,7 +842,7 @@ chmod +x mizar
   # /model <name>                   切换模型（自动列出供应商可用模型）
   # /think <level>                  设置思考等级（auto/off/low/medium/high）
   # /config                        查看当前配置（max_steps / context_window / user_agent）
-  # /config user_agent MyApp/1.0   自定义 User-Agent，立即生效并持久化到配置
+  # /config user_agent MyApp/1.0   自定义 User-Agent，立即生效并持久化（覆盖对话/列模型/MCP/插件请求）
   # /mcp list                      列出已配置的 MCP server 及其连接状态（别名 /mcp ls）
   # /mcp add <name> <url|command>  添加 MCP server（http 或 stdio，写入 ~/.mizar/mcp.json）
   # /mcp test <name>               测试连接并列出工具

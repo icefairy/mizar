@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -281,9 +282,16 @@ func (t *StdioTransport) Close() error {
 
 // HTTPTransport 通过 HTTP POST JSON-RPC 通信。
 type HTTPTransport struct {
-	url     string
-	headers map[string]string
-	client  *http.Client
+	url       string
+	headers   map[string]string
+	client    *http.Client
+	userAgent string
+}
+
+// SetUserAgent 设置自定义 User-Agent（空串 = Go 默认）。
+// 显式配置的 headers 若含 User-Agent，优先级更高。
+func (t *HTTPTransport) SetUserAgent(ua string) {
+	t.userAgent = strings.TrimSpace(ua)
 }
 
 // NewHTTPTransport 创建 HTTP 传输。
@@ -312,6 +320,9 @@ func (t *HTTPTransport) Call(ctx context.Context, req rpcRequest) (json.RawMessa
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
+	if t.userAgent != "" {
+		httpReq.Header.Set("User-Agent", t.userAgent)
+	}
 	for k, v := range t.headers {
 		httpReq.Header.Set(k, v)
 	}

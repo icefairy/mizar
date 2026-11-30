@@ -32,9 +32,9 @@ type wizard struct {
 	cfg           *Config
 	scan          func() (string, error)
 	save          func() error
-	listModels    func(baseURL, apiKey string) ([]string, error)
-	probeThinking func(baseURL, apiKey, model string) (bool, error)
-	probeContext  func(baseURL, model string) int
+	listModels    func(baseURL, apiKey, userAgent string) ([]string, error)
+	probeThinking func(baseURL, apiKey, model, userAgent string) (bool, error)
+	probeContext  func(baseURL, model, userAgent string) int
 }
 
 // Run 运行向导，返回最终输出摘要。
@@ -124,7 +124,7 @@ func (w *wizard) cmdProvider(p func(string, ...any), args string) {
 	}
 
 	// 验证连接
-	models, err := w.listModels(w.cfg.BaseURL, w.cfg.APIKey)
+	models, err := w.listModels(w.cfg.BaseURL, w.cfg.APIKey, w.cfg.UserAgent)
 	if err != nil {
 		p("连接失败: %v\n（仍会保存该供应商，可用 /model 重试）\n", err)
 		return
@@ -141,7 +141,7 @@ func (w *wizard) cmdModel(p func(string, ...any), args string) {
 		p("请先设置供应商：/provider <url>\n")
 		return
 	}
-	models, err := w.listModels(w.cfg.BaseURL, w.cfg.APIKey)
+	models, err := w.listModels(w.cfg.BaseURL, w.cfg.APIKey, w.cfg.UserAgent)
 	if err != nil {
 		p("获取模型列表失败: %v\n", err)
 		return
@@ -203,7 +203,7 @@ func (w *wizard) cmdThink(p func(string, ...any), args string) {
 			p("需要先配置供应商和模型才能自动探测。手动设置：/think on|off\n")
 			return
 		}
-		ok, err := w.probeThinking(w.cfg.BaseURL, w.cfg.APIKey, w.cfg.Model)
+		ok, err := w.probeThinking(w.cfg.BaseURL, w.cfg.APIKey, w.cfg.Model, w.cfg.UserAgent)
 		if err != nil {
 			p("探测失败: %v（手动设置 /think on|off）\n", err)
 			return
@@ -235,7 +235,7 @@ func (w *wizard) cmdContext(p func(string, ...any), args string) {
 			p("需要先配置供应商和模型才能自动探测。手动输入数字：/context 128000\n")
 			return
 		}
-		w.cfg.ContextWindow = w.probeContext(w.cfg.BaseURL, w.cfg.Model)
+		w.cfg.ContextWindow = w.probeContext(w.cfg.BaseURL, w.cfg.Model, w.cfg.UserAgent)
 		p("✓ 已自动探测上下文窗口: %d\n", w.cfg.ContextWindow)
 		return
 	}

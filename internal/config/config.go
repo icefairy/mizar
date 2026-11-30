@@ -407,8 +407,16 @@ func (c *Config) upgradeLegacy() bool {
 // 模型探测（wizard 用）
 // ============================================================================
 
+// applyUserAgent 写入自定义 User-Agent（空串保持 Go 默认，不覆盖）。
+func applyUserAgent(req *http.Request, userAgent string) {
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+}
+
 // ListModels 从 /v1/models 拉取模型列表。
-func ListModels(baseURL, apiKey string) ([]string, error) {
+// userAgent 为空时使用 Go 默认 UA；非空时与 LLM 请求保持一致，便于网关侧识别客户端。
+func ListModels(baseURL, apiKey, userAgent string) ([]string, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	// 模型清单 URL：优先 OpenAI 规范路径 /v1/models。
 	// 用户习惯把 baseURL 配成 http://host/v1（含 /v1）或 http://host（不带）。
@@ -419,7 +427,7 @@ func ListModels(baseURL, apiKey string) ([]string, error) {
 	}
 	var lastErr error
 	for _, u := range candidates {
-		models, err := fetchModels(client, u, apiKey)
+		models, err := fetchModels(client, u, apiKey, userAgent)
 		if err == nil {
 			return models, nil
 		}
@@ -429,11 +437,12 @@ func ListModels(baseURL, apiKey string) ([]string, error) {
 }
 
 // fetchModels 请求单个模型清单 URL。
-func fetchModels(client *http.Client, url, apiKey string) ([]string, error) {
+func fetchModels(client *http.Client, url, apiKey, userAgent string) ([]string, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
 	}
+	applyUserAgent(req, userAgent)
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
@@ -482,10 +491,11 @@ var knownWindows = map[string]int{
 // 1. 优先读 /v1/models 元数据（部分网关返回 context_window / max_context）
 // 2. 查预置表
 // 3. 回退默认
-func ProbeContextWindow(baseURL, model string) int {
+func ProbeContextWindow(baseURL, model, userAgent string) int {
 	client := &http.Client{Timeout: 10 * time.Second}
 	req, err := http.NewRequest("GET", strings.TrimSuffix(baseURL, "/")+"/models", nil)
 	if err == nil {
+		applyUserAgent(req, userAgent)
 		if resp, err := client.Do(req); err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == 200 {
@@ -519,7 +529,7 @@ func ProbeContextWindow(baseURL, model string) int {
 
 // ProbeThinking 探测模型是否支持思考模式：
 // 发一个带 thinking 参数的极小请求，200 = 支持，400/404 = 不支持。
-func ProbeThinking(baseURL, apiKey, model string) (bool, error) {
+func ProbeThinking(baseURL, apiKey, model, userAgent string) (bool, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	body, _ := json.Marshal(map[string]any{
 		"model": model,
@@ -534,6 +544,7 @@ func ProbeThinking(baseURL, apiKey, model string) (bool, error) {
 		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	applyUserAgent(req, userAgent)
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
