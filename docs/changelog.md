@@ -1,3 +1,41 @@
+## [未发布] — 2026-11-30 内置浏览器驱动（browser_use 插件）
+
+### ✨ 新增
+
+- **`internal/engine/browserbridge.go`**：零依赖的 CDP（Chrome DevTools Protocol）客户端，
+  直接复用仓库已有的 `gorilla/websocket`，**不引入 chromedp/puppeteer，不下载 100MB 内核**。
+  自动发现客户机已有的 Chrome / Chromium / Edge / Brave（PATH + 各平台常见安装路径），
+  以 `--remote-debugging-port=0` 启动或通过 `attachPort` 附加到已运行的浏览器；
+  **Firefox 明确拒绝**（其远程调试走 WebDriver BiDi，与 CDP 不兼容），不再让用户干等启动超时。
+- **新宿主函数**（12 个）：`browser_open / browser_goto / browser_eval / browser_click /
+  browser_type / browser_snapshot / browser_html / browser_screenshot / browser_tabs /
+  browser_new_tab / browser_wait / browser_close`，已登记进 `docs/host-funcs.md` 与 `doc_get`。
+- **`internal/assets/extensions/browser_use.ts` 内置插件**：单个 `browser_use` 工具，
+  按 `action` 分发（open/goto/snapshot/text/click/type/eval/html/screenshot/wait/tabs/new_tab/close），
+  go:embed 进二进制，**首次运行随其它内置插件自动释放到 `~/.mizar/extensions/`，解压即用**。
+  会话由插件内部保存，open 一次后续动作免传 sessionId。
+- **内置技能 `internal/assets/skills/browser-use/SKILL.md`**：说明何时用、推荐流程（goto→snapshot→操作→wait→验证）与踩坑点，同样随二进制释放。
+- 跨平台启动参数：root 下自动加 `--no-sandbox`，Windows/macOS 走各自安装路径探测；
+  临时 profile 在会话关闭时清理，`attachPort` 模式只关标签页不杀用户浏览器。
+
+### 🧪 测试
+
+- `internal/engine/browserbridge_test.go`：真启动本机浏览器跑 goto/eval/click（CSS + `text=` 文字匹配）/
+  type/snapshot/screenshot/tabs/new_tab/wait/close 全流程（无浏览器自动跳过）。
+- `internal/plugins/browser_use_plugin_test.go`：经插件层 `tool_browser_use` 走一遍动作分发。
+
+## [未发布] — 2026-11-30 修复 TUI 复制「提示成功但系统剪贴板为空」
+
+### 🐛 修复
+
+- **拖选/拷贝模式复制在 SSH 下不生效**：原先 TUI 里为避免转义序列残留在屏幕上，
+  完全禁用了 OSC 52；而远端没有 xclip/xsel/powershell 时外部同步全部失败。
+  界面仍显示「已复制到剪贴板」，实际只有 mizar 内部缓冲有内容，
+  到别的软件里粘贴自然什么都没有。
+  现在 TUI 下改经 tcell 的 `Screen.SetClipboard` 发 OSC 52——走 tcell 自己的
+  输出通道，不会留下残尾，SSH/终端模拟器支持时即可同步到本地剪贴板；
+  外部通道确实不可用时提示改为「已复制到 mizar 内部剪贴板」，不再谎报成功。
+
 ## [未发布] — 2026-11-25 Mizar 可作为 HTTP MCP Server
 
 ### ✨ 新增

@@ -135,6 +135,19 @@ vm.Set("ws_send", ...)
 vm.Set("ws_onmessage", ...)
 vm.Set("ws_close", ...)
 vm.Set("db_query", dbQuery)       // 内置数据库查询：db_query(driver, dsn, sql) → JSON（v1.2+）
+// —— 浏览器驱动（v0.8.x，零依赖 CDP 直连客户机已有浏览器）——
+vm.Set("browser_open", ...)       // 启动/附加浏览器 → sessionID（chrome/chromium/edge/brave 自动发现）
+vm.Set("browser_goto", ...)       // 导航并等待 readyState=complete
+vm.Set("browser_eval", ...)       // 执行 JS（returnByValue+awaitPromise），字符串返回原文
+vm.Set("browser_click", ...)      // 点击（CSS 选择器 或 "text=可见文字"）
+vm.Set("browser_type", ...)       // 填表（input/change + 可选 submit）
+vm.Set("browser_snapshot", ...)   // 页面摘要 {url,title,text,links,fields}
+vm.Set("browser_html", ...)       // 元素/整页 outerHTML
+vm.Set("browser_screenshot", ...) // 截图存 PNG（支持整页）
+vm.Set("browser_tabs", ...)       // 标签页列表
+vm.Set("browser_new_tab", ...)    // 新建标签页并切换
+vm.Set("browser_wait", ...)       // 轮询等待元素出现
+vm.Set("browser_close", ...)      // 关闭标签页/浏览器进程
 vm.Set("mcp_call", mcpCall)       // 外部 MCP server：mcp_call(server, tool, argsJSON) → 文本（v1.3+）
 vm.Set("hook_on", hookOn)         // 生命周期挂载点：hook_on(event, cb(ctxJSON)) （v1.3+）
 // —— 纯函数标准库（v1.3+，无 I/O 零副作用，引擎创建时无条件注册）——
@@ -275,6 +288,7 @@ export function plugin_cleanup(): void {
 | HTTP 服务器 | `host_listen` | 已存在（Manager 接管热重载关闭） |
 | FTP 客户端 | `ftp_connect` / `ftp_list` / `ftp_upload` / `ftp_download` / `ftp_mkdir` / `ftp_rmdir` / `ftp_delete` / `ftp_rename` / `ftp_close` | **仅客户端**，不暴露服务器 |
 | WS 客户端 | `ws_connect` / `ws_send` / `ws_onmessage` / `ws_close` | 连外部长连接服务（飞书等） |
+| 浏览器驱动 | `browser_open` / `browser_goto` / `browser_eval` / `browser_click` / `browser_type` / `browser_snapshot` / `browser_html` / `browser_screenshot` / `browser_tabs` / `browser_new_tab` / `browser_wait` / `browser_close` | **零依赖 CDP** 直连客户机已有的 Chrome/Chromium/Edge/Brave（`--remote-debugging-port=0` 自选端口或 `attachPort` 附加）；不下载内核，Firefox/BiDi 明确不支持 |
 
 设计原则：
 - **回调驱动**：`tcp_onrecv`/`tcp_onmessage` 注册 JS 回调，数据到达自动触发，不阻塞 Agent 主循环
@@ -290,6 +304,23 @@ export function plugin_cleanup(): void {
 | 删除自动卸载 | loadAll 对比目录发现文件消失 → plugin_cleanup + 注销 | 无幽灵插件 |
 | **panic 隔离** | Call / RunScript / FireHook 全部 defer recover | 宿主函数 panic 不拖垮主程序 |
 | **执行超时** | Call / RunScript 默认 30s，goja Interrupt 打断；`Tool.NoTimeout` 工具（ask_user_question、exit_plan_mode）为例外，无限等待用户作答 | 死循环插件被中断，引擎可继续用；提问不会因等不到人而整轮失败 |
+
+### 3.10.1 浏览器驱动（v0.8.x，零依赖 CDP）
+
+`internal/engine/browserbridge.go` 用仓库已有的 `github.com/gorilla/websocket` 直接说
+Chrome DevTools Protocol，**不引入 chromedp/puppeteer，也不下载 Chromium 内核**：
+
+- **发现**：按 `chrome → chromium → edge → brave` 顺序探测 PATH 与各平台常见安装路径
+  （Linux `google-chrome`/`chromium`；macOS `*.app/Contents/MacOS/*`；Windows `Program Files`/`LOCALAPPDATA`）
+- **启动**：`--remote-debugging-port=0` 让内核自选空闲端口，从 stderr 抓 `DevTools listening on ws://…`；
+  root/容器自动补 `--no-sandbox`；临时 `user-data-dir` 随会话关闭清理
+- **附加**：`attachPort` 连用户自己带调试端口启动的浏览器，只操作/关闭标签页，不杀进程
+- **会话模型**：`Target.createTarget` → `Target.attachToTarget{flatten:true}` 拿到 sessionId，
+  之后所有 CDP 调用带 sessionId 走同一 WebSocket；字符串结果直接返回原文（模型不必解 `\uXXXX`）
+- **Firefox**：走 WebDriver BiDi 且 CDP 子集不完整，直接明确报错并提示换 Chromium 内核浏览器
+
+配套内置插件 `extensions/browser_use.ts` 把 12 个函数包成单工具 `browser_use{action,...}`，
+随二进制释放到 `~/.mizar/extensions/`；技能 `skills/browser-use/SKILL.md` 说明何时用与推荐流程。
 
 ## 4. 自举闭环（核心卖点）
 ```

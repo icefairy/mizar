@@ -75,7 +75,7 @@
 2. Hooks 系统：10 挂载点 + 三级安全分级（🔴Severe/🟡Medium/🟢Safe）
 3. 斜杠命令：CommandRegistry + 插件 `command_*` + `/help`
 4. 内置工具：bash/grep/find/read/write/edit/ls/skill_manage（8 个）
-5. 插件系统：TS→goja+esbuild、`tool_*/command_*/rpc_*`、热重载、禁用工具（缓存友好）、宿主函数
+5. 插件系统：TS→goja+esbuild、`tool_*/command_*/rpc_*`、热重载、禁用工具（缓存友好）、宿主函数（含 `browser_*` 浏览器驱动）
 6. 技能：SKILL.md、索引注入（缓存友好）、skill_manage 自动沉淀、统计+周报+禁用
 7. Server 模式：`/v1/models`、`/v1/chat/completions`、`/rpc`、`/ws`、admin 端点、Bearer 认证
 8. 会话 JSONL：Append/Load/List/Delete/续接（缺分支树）

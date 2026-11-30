@@ -92,7 +92,7 @@
 |---|---|---|
 | **消息平台网关** | 22 个平台（telegram/discord/slack/whatsapp/signal/email/feishu/dingtalk/wecom/matrix/teams/irc/line/mattermost/ntfy/sms/simplex/google_chat/homeassistant/a2a/buzz/raft/photon），175 文件 | **明确不做**——Mizar 定位内网 CLI，接消息平台是另一个产品。需要的可用 MCP/插件外挂 |
 | **终端后端 6 种** | local / docker / ssh / **daytona** / **modal**（serverless）/ singularity | Mizar 只有本地 shell。**docker/ssh 值得考虑**（`internal/shell` 加 backend 抽象），~200 行；daytona/modal 是云服务，不做 |
-| **浏览器工具族** | 12 文件：CDP / cloud(browser-use) / lightpanda / vault（密码库填充）/ snapshot / vision | Mizar 无。**可考虑**用 MCP 接 Playwright/Puppeteer，不自研 |
+| **浏览器工具族** | 12 文件：CDP / cloud(browser-use) / lightpanda / vault（密码库填充）/ snapshot / vision | ✅ **已交付精简版**：零依赖 CDP 直连客户机已有 Chrome/Chromium/Edge/Brave（`internal/engine/browserbridge.go` + 内置 `browser_use` 插件，12 个 `browser_*` 函数），不下载内核、不自研浏览器。**未做**：vault 密码库、cloud/lightpanda 远程内核、vision 视觉定位——需要时走 MCP 外挂 |
 | **多模态全家桶** | vision(5) / image_gen(5) / video_gen(3) / **tts(18)** / transcription(8) / wake_word / computer_use(18) | Mizar 只有 `image_describe` 插件 + 刚做的 `image_read`。vision 有，TTS/ASR/computer_use 无——**都可用 MCP/插件外挂**，不自研 |
 | **cron 调度器** | 带平台投递 + ESTOP 全局急停 + kanban 看板 | Mizar 的 `schedule` 只在会话活跃期投递，**不持久化、无系统级 cron**。可考虑加「落盘 + 后台 daemon」版本 |
 | **kanban 看板** | 多代理共享任务看板（16 个 kanban_* 工具） | Mizar 的 `todo` 是单会话的；多代理团队任务看板是 CodeBuddy C-3 的同类项，**暂不做** |
@@ -109,7 +109,7 @@
 
 | 维度 | Hermes | Mizar |
 |---|---|---|
-| 工具实现 | 340 个 Python 文件（单 `browser_*` 就 12 个） | `internal/builtins` ~25 个 Go 文件 |
+| 工具实现 | 340 个 Python 文件（单 `browser_*` 就 12 个，多文件） | `internal/builtins` ~25 个 Go 文件 + `browserbridge.go` 单文件 12 个 `browser_*` |
 | Agent 循环 | 311 个文件（`turn_*.py` 拆成 30+ 细粒度模块） | `internal/agent` ~60 个文件（loop.go 单文件 ~1300 行） |
 | 网关 | 175 个文件 | 无（只用 `internal/server` ~30 文件做三协议） |
 | 插件 | 241 个文件（每个插件多文件 + manifest） | 单 `.ts` 文件热重载 |
@@ -143,14 +143,17 @@ Hermes 的 `tool_search`/`tool_describe`/`tool_call` 是三桥接（先搜 → �
 | 4 | H-4 同 provider 多 key 池 | ~150 行 | 多 key 场景少，但内网友好 |
 | 5 | H-5 execute_code/JS 脚本工具 | ~200 行 | 多步链省 token，需评估是否破简洁哲学 |
 | 6 | 终端后端 docker/ssh | ~200 行 | 远程/隔离执行 |
-| — | 消息平台 / TTS / computer_use / 浏览器 / kanban | 不做 | 定位外，用 MCP/插件外挂 |
+| — | 消息平台 / TTS / computer_use / kanban | 不做 | 定位外，用 MCP/插件外挂 |
+| ✅ | ~~浏览器~~ | 已做（零依赖 CDP，复用本机浏览器） | 见 `browser_use` 插件 |
 
 ---
 
 ## 五、Mizar 不该学的地方（保持克制）
 
 1. **不要把 Agent 拆成 30 个 `turn_*.py`**：hermes 的细粒度模块是为多人协作 + 灰度发布设计的；Mizar 单 loop.go 可读性更好。
-2. **不要自研浏览器/TTS/ASR/computer_use**：这些是「要么用成熟 MCP，要么别做」的领域。hermes 18 个 computer_use 文件是资产也是负债。
+2. **不要自研浏览器内核/TTS/ASR/computer_use**：这些是「要么用成熟 MCP，要么别做」的领域。hermes 18 个 computer_use 文件是资产也是负债。
+   —— 注：Mizar 的 `browser_*` 不是自研内核，而是**复用客户机已有的浏览器**，只写 CDP 协议薄客户端（~800 行单文件），
+   不打包 Chromium、不做渲染，与本条原则不冲突。
 3. **不要为消息平台做网关**：那是另一个产品（且 22 平台 = 22 份持续维护）。
 4. **不要做 serverless 后端（modal/daytona）**：与「内网单文件」定位冲突。
 

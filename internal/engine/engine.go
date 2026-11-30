@@ -96,6 +96,10 @@ type HostFuncs struct {
 	NetBridge *NetBridge
 	// FTPBridge 插件 FTP 客户端能力（connect/list/upload/download/mkdir/rmdir/delete/rename/close）。
 	FTPBridge *FTPBridge
+	// BrowserBridge 插件真实浏览器驱动（CDP 直连客户机已有的 Chrome/Chromium/Edge/Brave/Firefox）。
+	// 注册 browser_open/goto/eval/click/type/snapshot/html/screenshot/tabs/new_tab/wait/close。
+	// nil 时不注册这些函数。
+	BrowserBridge *BrowserBridge
 	// HookOn 注册挂载点回调：hook_on(eventName, jsCallback)。
 	// eventName 归一化（大小写/连字符/下划线不敏感）; jsCallback 为 JS 函数 (ctxJSON)=>string。
 	// nil 时不注册该函数。
@@ -320,6 +324,29 @@ func (e *Engine) registerHostFuncs() error {
 		reg("ftp_delete", func(id, path string) error { return fb.Delete(id, path) })
 		reg("ftp_rename", func(id, from, to string) error { return fb.Rename(id, from, to) })
 		reg("ftp_close", func(id string) error { return fb.Close(id) })
+	}
+
+	// 浏览器驱动：browser_open/goto/eval/click/type/snapshot/html/screenshot/tabs/...
+	if h.BrowserBridge != nil {
+		bb := h.BrowserBridge
+		reg("browser_open", func(optsJSON string) (string, error) { return bb.Open(optsJSON) })
+		reg("browser_goto", func(id, url string, timeoutMs int) (string, error) { return bb.Goto(id, url, timeoutMs) })
+		reg("browser_eval", func(id, expr string) (string, error) { return bb.Eval(id, expr) })
+		reg("browser_click", func(id, selector string) (string, error) { return bb.Click(id, selector) })
+		reg("browser_type", func(id, selector, text string, submit bool) (string, error) {
+			return bb.Type(id, selector, text, submit)
+		})
+		reg("browser_snapshot", func(id, selector string) (string, error) { return bb.Snapshot(id, selector) })
+		reg("browser_html", func(id, selector string) (string, error) { return bb.HTML(id, selector) })
+		reg("browser_screenshot", func(id, path string, fullPage bool) (string, error) {
+			return bb.Screenshot(id, path, fullPage)
+		})
+		reg("browser_tabs", func(id string) (string, error) { return bb.Tabs(id) })
+		reg("browser_new_tab", func(id, url string) (string, error) { return bb.NewTab(id, url) })
+		reg("browser_wait", func(id, selector string, timeoutMs int) (string, error) {
+			return bb.Wait(id, selector, timeoutMs)
+		})
+		reg("browser_close", func(id string) error { return bb.Close(id) })
 	}
 
 	// WS 客户端桥（已实现，补接线注册）：ws_connect/send/onmessage/close

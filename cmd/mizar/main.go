@@ -422,6 +422,9 @@ func main() {
 	host.FTPBridge = engine.NewFTPBridge()
 	// WSClient：插件 WS 客户端（连外部长连接服务，如飞书），ws_connect/send/onmessage/close
 	host.WSClient = engine.NewWSClientBridge()
+	// BrowserBridge：插件真实浏览器驱动（CDP 直连客户机已有的 Chrome/Chromium/Edge/Brave/Firefox），
+	// browser_open/goto/eval/click/type/snapshot/html/screenshot/tabs/new_tab/wait/close
+	host.BrowserBridge = engine.NewBrowserBridge()
 	// 插件 HTTP 能力：统一 http_request(method,url,body,headers) + 薄封装 http_get/http_post
 	httpDo := func(method, url, body, headersJSON string) (string, error) {
 		req, err := http.NewRequest(method, url, strings.NewReader(body))

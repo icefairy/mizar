@@ -390,7 +390,7 @@ curl -X POST http://127.0.0.1:3003/ext/hello -H "Authorization: Bearer ***" \
 
 ### 6.3 插件宿主函数
 
-插件内可调用的宿主函数（`fs_read`/`http_get`/`shell_exec`/`llm_chat`/`db_query`/`ws_emit` 等约 40 个）见 [`host-funcs.md`](host-funcs.md)。
+插件内可调用的宿主函数（`fs_read`/`http_get`/`shell_exec`/`llm_chat`/`db_query`/`ws_emit`/`browser_*` 等约 70 个）见 [`host-funcs.md`](host-funcs.md)。
 
 ### 6.4 Web UI 前端外部化（v0.8.4+）
 

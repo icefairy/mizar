@@ -114,7 +114,7 @@
 
 **宿主函数注入**：
 
-- Go 侧向 JS 引擎注入安全受控的宿主函数集：`http_request`（统一 HTTP，支持任意方法）、`json_decode/encode`、`fs_read/fs_read_range`（有界文件读取）、`fs_write`、`fs_list`、`shell_exec`（白名单命令）、`llm_chat`（调用 LLM，实现自举闭环）、`log`、`sleep`、`ws_emit`（WebSocket 广播）、`ws_connect/ws_send/ws_onmessage/ws_close`（WS 客户端桥）
+- Go 侧向 JS 引擎注入安全受控的宿主函数集：`http_request`（统一 HTTP，支持任意方法）、`json_decode/encode`、`fs_read/fs_read_range`（有界文件读取）、`fs_write`、`fs_list`、`shell_exec`（白名单命令）、`llm_chat`（调用 LLM，实现自举闭环）、`log`、`sleep`、`ws_emit`（WebSocket 广播）、`ws_connect/ws_send/ws_onmessage/ws_close`（WS 客户端桥）、`browser_*`（零依赖 CDP 驱动客户机既有浏览器，共 12 个：open/goto/eval/click/type/snapshot/html/screenshot/tabs/new_tab/wait/close）
 - 文件读取限制：`fs_read` 上限 10MB，`fs_read_range` 单次 4MB（支持 seek 分片）
 - Shell 命令白名单：仅允许预注册的安全命令，拒绝 `rm -rf` 等危险模式
 - 执行超时：每个工具调用 30 秒超时，超时自动中断
@@ -508,6 +508,7 @@ func (a *Agent) Run(task string) (string, error) {
 │ llm_chat        │ 透传 LLM 调用            │ 自举关键             │
 │ ws_emit         │ 向 WS 客户端广播         │ 实时通知             │
 │ ws_connect...   │ 仅 WS 协议               │ 外部 WS 桥接         │
+│ browser_*       │ CDP 仅本机浏览器         │ 网页自动化（不下载内核）│
 │ sleep           │ 仅阻塞当前执行           │ 等待                 │
 │ log             │ 仅写日志                 │ 调试                 │
 └─────────────────┴──────────────────────────┴──────────────────────┘

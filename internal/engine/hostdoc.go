@@ -215,6 +215,52 @@ FTP 客户端登录（仅客户端，不提供服务器）。超时 10s。`},
 	{Name: "ws_close", Brief: "WS 关闭连接", Full: `ws_close(connID) -> void
 关闭 WS 连接。`},
 
+	// ---- 浏览器驱动（CDP）----
+	{Name: "browser_open", Brief: "启动/附加真实浏览器，返回会话 ID", Full: `browser_open(optsJSON) -> sessionID
+用客户机**已有的** Chrome/Chromium/Edge/Brave（自动发现 PATH 与常见安装路径，
+不下载内核；Firefox 走 WebDriver BiDi，与 CDP 不兼容，会明确报错），启动后新建标签页并返回会话 ID；后续 browser_* 命令都传这个 ID
+（只有一个会话时可传 ""）。
+optsJSON 字段（全部可选）:
+  browser: auto|chrome|chromium|edge|brave|firefox   默认 auto（按上面的顺序探测）
+  headless: bool（默认 true）
+  executable: 自定义浏览器路径
+  userDataDir: 用户数据目录（默认临时目录，会话关闭时删除）
+  width/height: 视口尺寸（默认 1280x900）
+  args: 追加参数（字符串或数组）
+  attachPort: >0 时附加到已运行的浏览器（该端口需以 --remote-debugging-port=N 启动）
+  timeoutMs: 启动等待上限（默认 30000）
+示例: browser_open("{\"headless\":false}")
+注意: 找不到浏览器时会返回明确提示，请让用户安装 Chrome/Chromium 或传 executable。`},
+	{Name: "browser_goto", Brief: "导航到 URL 并等待页面就绪", Full: `browser_goto(id, url, timeoutMs) -> JSON {url,title,readyState}
+导航并轮询 document.readyState，直到 complete/interactive 或超时（默认 20000ms）。`},
+	{Name: "browser_eval", Brief: "在页面中执行 JS 并返回值", Full: `browser_eval(id, expr) -> JSON 值
+执行 JS 表达式（returnByValue + awaitPromise），返回值的 JSON 文本。
+页面抛异常时返回错误信息（含异常描述）。
+示例: browser_eval(id, "document.title")
+      browser_eval(id, "fetch('/api').then(r=>r.status)")`},
+	{Name: "browser_click", Brief: "点击元素（CSS 选择器或 text=文字）", Full: `browser_click(id, selector) -> JSON {ok,tag,text}
+selector 为 CSS 选择器；写成 "text=登录" 时按可见文本模糊匹配最短的可点击元素。
+自动 scrollIntoView + click。`},
+	{Name: "browser_type", Brief: "填写输入框（可选提交）", Full: `browser_type(id, selector, text, submit) -> JSON {ok,value}
+设置 input/textarea/contenteditable 的值，触发 input/change 事件；
+submit=true 时调用 form.requestSubmit()（无表单则派发 Enter 键）。
+密码框返回值会打码。`},
+	{Name: "browser_snapshot", Brief: "页面结构摘要（文本/链接/表单）", Full: `browser_snapshot(id, selector) -> JSON
+返回 {url,title,text,links,fields,scrollHeight}；text 截断 8000 字，links/fields 各取前 80 个。
+selector 为空时取 body，可传 CSS 选择器只看某块区域。给模型看页面首选此命令。`},
+	{Name: "browser_html", Brief: "获取页面/元素 outerHTML", Full: `browser_html(id, selector) -> string
+selector 为空返回整页 outerHTML，否则返回该元素 outerHTML。`},
+	{Name: "browser_screenshot", Brief: "截图保存为 PNG", Full: `browser_screenshot(id, path, fullPage) -> JSON {path,bytes}
+Page.captureScreenshot 存到本地 path（自动建父目录）。fullPage=true 截整页。`},
+	{Name: "browser_tabs", Brief: "列出标签页", Full: `browser_tabs(id) -> JSON {active,tabs:[{id,title,url,active}]}`},
+	{Name: "browser_new_tab", Brief: "新建标签页并切换", Full: `browser_new_tab(id, url) -> JSON {targetId,page}
+新建标签页并把它设为当前操作页（后续 click/eval 作用于新页）。`},
+	{Name: "browser_wait", Brief: "等待元素出现", Full: `browser_wait(id, selector, timeoutMs) -> JSON {found}
+轮询 document.querySelector，直到出现或超时（默认 15000ms）。`},
+	{Name: "browser_close", Brief: "关闭会话（标签页+浏览器）", Full: `browser_close(id) -> void
+关闭标签页；若是本插件启动的浏览器进程则一并结束并清理临时 profile。
+附加（attachPort）模式只关标签页，不动用户浏览器。`},
+
 	// ---- 中文分词 ----
 	{Name: "redact_text", Brief: "敏感信息脱敏：把文本里的 API key/令牌/私钥/密码替换成掩码", Full: `redact_text(text) -> string
 redact_text_phone(text) -> string   // 额外脱敏手机号

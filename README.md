@@ -370,6 +370,10 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 - **文件系统**：`fs_read_range` 大文件分片读取
 - **数据库**：`db_query` / `db_exec_batch` / `db_close`（SQLite3 / MySQL / PostgreSQL）
 - **网络**：`tcp_server` / `tcp_client` / `ftp_client` / `ws_client`
+- **浏览器**：`browser_open/goto/eval/click/type/snapshot/html/screenshot/tabs/new_tab/wait/close`
+  —— 零依赖 CDP 直连**客户机已有的** Chrome/Chromium/Edge/Brave（自动发现，不下载内核；
+  Firefox 走 WebDriver BiDi 与 CDP 不兼容，明确不支持），通过内置 `browser_use` 插件以 `action` 调用；
+  `attachPort` 可接管用户自己带调试端口启动的浏览器
 - **HTTP**：`http_request` 统一请求
 - **中文分词**：`seg_cut` / `seg_pos`
 - **纯函数**：`time` / `uuid` / `base64` / `sha256` / `path` / `url`
@@ -383,7 +387,16 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 - **JS 插件免编译直跑**：`.js` 文件直接由 goja 解释执行
 - **LSP 插件扩展**：JS 插件可注册 Provider，支持诊断 / 定义跳转 / 引用查找 / 补全
 - **统一入口 `/plugins`**：`/plugins` 列出（✅ 已加载 / ⛔ 已禁用）、`/plugins disable <名>` 卸载并持久化、`/plugins enable <名>` 启用、`/plugins reload` 重载全部、`/plugins info <名>` 看该插件导出的工具与命令。禁用状态存于 `~/.mizar/extensions/.disabled.json`，重启后保持。用于切换插件后端（如用 HMEM 记忆插件替代内置 SQLite 版，与其它 agent 共用记忆）。旧命令 `/list_plugins`、`/enable_plugin`、`/disable_plugin`、`/reload_plugins` 保留为兼容别名。
-- **内置资产自动释放**：常用插件（数据库 CRUD、图片识别、记忆）与技能（交接 / 记忆 / 数据库）用 `go:embed` 内嵌，**首次运行自动释放**到 `~/.mizar`，**只补缺不覆盖**（保护用户修改），`--no-assets` 可关闭。
+- **内置插件清单**（随二进制 `go:embed`，首次运行自动释放到 `~/.mizar/extensions/`）：
+
+| 插件 | 工具 | 作用 |
+|---|---|---|
+| `browser_use.ts` | `browser_use` | 真实浏览器自动化：驱动客户机**已有的** Chrome/Chromium/Edge/Brave（零依赖 CDP，不下载内核）打开网页、点击、填表、读正文、截图、多标签页。`action` 取 open/goto/snapshot/text/click/type/eval/html/screenshot/wait/tabs/new_tab/close |
+| `db.ts` | `db_query` 等 | PostgreSQL / MySQL / SQLite 增删改、查看表结构 |
+| `image_vision.ts` | `image_describe` | 多模态图片识别 |
+| `memory.ts` / `memory_hmem.ts` | `mem_*` | 长期记忆（见下节，二选一） |
+
+- **内置资产自动释放**：以上插件与技能（交接 / 记忆 / 数据库 / 浏览器）用 `go:embed` 内嵌，**首次运行自动释放**到 `~/.mizar`，**只补缺不覆盖**（保护用户修改），`--no-assets` 可关闭。
 
 ### 4.1 记忆后端（本地 SQLite / HMEM 服务端，二选一）
 
@@ -902,7 +915,7 @@ mizar/
 │   ├── config/             # 配置加载（~/.mizar/config.json）
 │   ├── context/            # 上下文估算与裁剪
 │   ├── diag/               # 诊断日志（query.* 结构化事件）
-│   ├── engine/             # goja 内嵌 JS 引擎 + esbuild 编译管线
+│   ├── engine/             # goja 内嵌 JS 引擎 + esbuild 编译管线 + 宿主桥（DB/TCP/FTP/WS/浏览器 CDP）
 │   ├── jobs/               # 后台任务管理（job_list / job_output / job_kill）
 │   ├── lifecycle/          # 生命周期钩子管理
 │   ├── exporter/           # 会话导出 HTML（自包含单文件，-export/`/export`）
