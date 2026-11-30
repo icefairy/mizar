@@ -1701,7 +1701,8 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		SetPlaceholder("输入任务（Enter 发送，Alt+Enter 换行），/help 查看命令，/quit 退出")
 
 	// 接上剪贴板桥接：Ctrl-Q 复制选中 / Ctrl-V 粘贴（内部缓冲 + OSC52 + X11 本地）
-	m.inputField.SetClipboard(m.clip.set, m.clip.get)
+	// tview 的 copy 回调签名是 func(string)，不接收 set 的返回值，这里包一层。
+	m.inputField.SetClipboard(func(s string) { m.clip.set(s) }, m.clip.get)
 
 	// 状态栏（无边框，flex 只用 fixedSize=1 不够放边框+内容）
 	m.statusBar = tview.NewTextView().
@@ -2591,7 +2592,7 @@ func (m *tuiModel) Run() error {
 		m.agent.Model(), m.curSessionID(), diag.Path(), len(m.lines))
 
 	// 接管所有会污染终端的输出通道（见 tui_output.go）：标准 log → 诊断文件、
-	// OSC52 直写禁用、定时提醒改走聊天区。否则任何一次 log.Printf 都会在屏幕上
+	// OSC52 改走 tcell 的屏幕通道（不直写 stderr）、定时提醒改走聊天区。否则任何一次 log.Printf 都会在屏幕上
 	// 留下 tcell 无法擦除的残留文字（屏幕右半边/上半区突然多出几行字）。
 	enableTUIOutputDiscipline()
 	m.deliverReminderHook()
@@ -2824,8 +2825,8 @@ func (m *tuiModel) copySelectionToClipboard() {
 		if text == "" {
 			return
 		}
-		m.clip.set(text)
-		msg := fmt.Sprintf("✓ 已复制 %d 行到剪贴板（Alt+P 或右键可在输入框粘贴）", len(idxs))
+		external := m.clip.set(text)
+		msg := copyLinesNotice(len(idxs), external)
 		m.addChatLine(chatLine{role: "err", content: msg, ts: time.Now()})
 		m.statusBarDirect()
 		m.exitCopyMode()
@@ -2867,8 +2868,8 @@ func (m *tuiModel) copySelectionToClipboard() {
 	if text == "" {
 		return
 	}
-	m.clip.set(text)
-	msg := fmt.Sprintf("✓ 已复制 %d 行到剪贴板（Alt+P 或右键可在输入框粘贴）", hi-lo+1)
+	external := m.clip.set(text)
+	msg := copyLinesNotice(hi-lo+1, external)
 	m.addChatLine(chatLine{role: "err", content: msg, ts: time.Now()})
 	m.statusBarDirect()
 	m.exitCopyMode()
@@ -2879,8 +2880,8 @@ func (m *tuiModel) copySelectionToClipboard() {
 func (m *tuiModel) copyLastReply() {
 	for i := len(m.lines) - 1; i >= 0; i-- {
 		if m.lines[i].role == "bot" {
-			m.clip.set(strings.TrimSpace(m.lines[i].content))
-			m.addChatLine(chatLine{role: "err", content: "✓ 已复制最近一条 AI 回复到剪贴板", ts: time.Now()})
+			external := m.clip.set(strings.TrimSpace(m.lines[i].content))
+			m.addChatLine(chatLine{role: "err", content: copyReplyNotice(external), ts: time.Now()})
 			return
 		}
 	}

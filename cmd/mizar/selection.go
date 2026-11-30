@@ -189,22 +189,51 @@ func (m *tuiModel) finishSelection() {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	m.clip.set(text)
+	external := m.clip.set(text)
 	lines := strings.Count(text, "\n") + 1
 	chars := len([]rune(text))
 	m.addChatLine(chatLine{
 		role:    "err",
-		content: copyNoticeText(lines, chars),
+		content: copyNoticeText(lines, chars, external),
 		ts:      time.Now(),
 	})
 }
 
 // copyNoticeText 组装复制成功提示（单独成函数便于单测口径一致）。
-func copyNoticeText(lines, chars int) string {
-	if lines <= 1 {
-		return "✓ 已复制 " + strconv.Itoa(chars) + " 个字符到剪贴板（Alt+P 或右键可在输入框粘贴）"
+// external=false 表示只写进了 mizar 内部缓冲（终端不支持 OSC 52 且没有本地剪贴板工具），
+// 这时必须如实告知，否则用户到别的软件里粘贴会一无所获。
+func copyNoticeText(lines, chars int, external bool) string {
+	var sb strings.Builder
+	sb.WriteString("✓ 已复制 ")
+	if lines > 1 {
+		sb.WriteString(strconv.Itoa(lines))
+		sb.WriteString(" 行 / ")
 	}
-	return "✓ 已复制 " + strconv.Itoa(lines) + " 行 / " + strconv.Itoa(chars) + " 个字符到剪贴板（Alt+P 或右键可粘贴）"
+	sb.WriteString(strconv.Itoa(chars))
+	sb.WriteString(" 个字符到")
+	if external {
+		sb.WriteString("剪贴板")
+	} else {
+		sb.WriteString(" mizar 内部剪贴板（当前终端无法写入系统剪贴板）")
+	}
+	sb.WriteString("（Alt+P 或右键可在输入框粘贴）")
+	return sb.String()
+}
+
+// copyLinesNotice 组装拷贝模式按行复制的提示。
+func copyLinesNotice(lines int, external bool) string {
+	if external {
+		return "✓ 已复制 " + strconv.Itoa(lines) + " 行到剪贴板（Alt+P 或右键可在输入框粘贴）"
+	}
+	return "✓ 已复制 " + strconv.Itoa(lines) + " 行到 mizar 内部剪贴板（当前终端无法写入系统剪贴板；Alt+P 或右键可在输入框粘贴）"
+}
+
+// copyReplyNotice 组装"复制最近一条 AI 回复"的提示。
+func copyReplyNotice(external bool) string {
+	if external {
+		return "✓ 已复制最近一条 AI 回复到剪贴板"
+	}
+	return "✓ 已复制最近一条 AI 回复到 mizar 内部剪贴板（当前终端无法写入系统剪贴板）"
 }
 
 // screen 返回当前屏幕（可能为 nil：单测/未装配屏幕时）。

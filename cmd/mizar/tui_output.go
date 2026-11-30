@@ -13,8 +13,8 @@ package main
 // 对策：
 //   1. 进入 TUI 后把标准 log 重定向到诊断文件（不丢信息，也不再污染屏幕）；
 //   2. 需要展示给用户的消息（定时提醒）改走聊天区；
-//   3. OSC 52 仅在非 TUI 模式写；TUI 下由内部缓冲 + 系统剪贴板（xclip/xsel/
-//      Set-Clipboard）承担，屏幕一个字节都不碰；
+//   3. OSC 52 直写 stderr 仅在非 TUI 模式使用；TUI 下改经 tcell 的
+//      Screen.SetClipboard 发送（同样不碰屏幕缓冲区），并辅以系统剪贴板工具；
 //   4. 兜底：Ctrl+L / /redraw 强制全屏 Sync（把任何残留彻底重画掉）。
 
 import (

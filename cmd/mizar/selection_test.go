@@ -165,12 +165,42 @@ func TestDoubleClickSelectsWholeLine(t *testing.T) {
 
 // 复制提示文案：单行说字符数，多行说行数+字符数。
 func TestCopyNoticeText(t *testing.T) {
-	if got := copyNoticeText(1, 12); !strings.Contains(got, "12 个字符") || strings.Contains(got, "行") {
+	if got := copyNoticeText(1, 12, true); !strings.Contains(got, "12 个字符") || strings.Contains(got, "行") {
 		t.Fatalf("单行提示: %q", got)
 	}
-	got := copyNoticeText(3, 40)
+	got := copyNoticeText(3, 40, true)
 	if !strings.Contains(got, "3 行") || !strings.Contains(got, "40 个字符") {
 		t.Fatalf("多行提示: %q", got)
+	}
+	// 只进了内部缓冲时必须明确说出来，不能显示成已写入系统剪贴板。
+	bad := copyNoticeText(1, 12, false)
+	if !strings.Contains(bad, "mizar 内部剪贴板") {
+		t.Fatalf("外部同步失败提示应说明仅内部可用: %q", bad)
+	}
+	if copyLinesNotice(2, true) == copyLinesNotice(2, false) {
+		t.Fatal("按行复制提示应区分外部同步成功/失败")
+	}
+}
+
+// 复制必须经 tcell 屏幕的剪贴板通道发出（SSH 下靠它把内容送到用户本地）。
+// 回归：旧实现 TUI 下既不写 OSC52 也没有本地工具，界面上说复制成功，实际什么都没发生。
+func TestCopyPostsToTcellClipboard(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+
+	clip := newClipboard()
+	clip.bindScreen(func() tcell.Screen { return sim })
+	if !clip.set("hello 剪贴板") {
+		t.Fatal("有屏幕时应报告已送出外部通道")
+	}
+	if got := string(sim.GetClipboardData()); got != "hello 剪贴板" {
+		t.Fatalf("tcell 剪贴板内容不对: %q", got)
+	}
+	if clip.peek() != "hello 剪贴板" {
+		t.Fatalf("内部缓冲应保留原文: %q", clip.peek())
 	}
 }
 

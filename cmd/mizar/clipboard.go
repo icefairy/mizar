@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
@@ -35,6 +36,10 @@ import (
 type clipboard struct {
 	mu  sync.Mutex
 	buf string // 内部剪贴板：copy 时存入，get 时作为兜底
+	// screen 返回 TUI 屏幕（nil 表示非 TUI / 屏幕尚未装配）。
+	// TUI 下 OSC 52 必须经 tcell 的 Screen.SetClipboard 发送：tcell 会把它
+	// 排进自己的输出通道，不会像绕过 tcell 直写终端那样在屏幕上留下残尾。
+	screen func() tcell.Screen
 }
 
 // newClipboard 创建一个空剪贴板桥接。
@@ -42,21 +47,55 @@ func newClipboard() *clipboard {
 	return &clipboard{}
 }
 
+// bindScreen 绑定 TUI 屏幕读取器（屏幕装配完成后调用）。
+// 绑定后 set 优先走 tcell 的 OSC 52 通道，这正是 SSH 场景下把内容送到
+// 用户本地剪贴板的唯一可靠途径（远端没有 X11/剪贴板工具）。
+func (c *clipboard) bindScreen(fn func() tcell.Screen) {
+	c.mu.Lock()
+	c.screen = fn
+	c.mu.Unlock()
+}
+
+// tuiScreen 取出当前 TUI 屏幕（未装配时返回 nil）。
+func (c *clipboard) tuiScreen() tcell.Screen {
+	c.mu.Lock()
+	fn := c.screen
+	c.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
+}
+
 // set 写入剪贴板：存内部缓冲，并尽力同步到 OSC 52（终端本地）与 X11（WSLg/直连）。
-func (c *clipboard) set(text string) {
+//
+// 返回是否成功送出进程（OSC 52 已发出，或本地剪贴板工具写入成功）。
+// false 表示只有内部缓冲可用，调用方应如实提示，不能继续显示"已复制到剪贴板"。
+func (c *clipboard) set(text string) bool {
 	if text == "" {
-		return
+		return false
 	}
 	c.mu.Lock()
 	c.buf = text
 	c.mu.Unlock()
-	// 尽力而为的外部同步（失败不影响内部功能）。
-	// TUI 下绝不直写 OSC52：那串 \x1b]52;c;… 若被写出，tcell 不知道屏幕上多了东西，
-	// 残留的 base64 尾巴会永远留在界面上（右下/右半边常见）。TUI 里改用系统剪贴板。
-	if !tuiOutputActive() {
+
+	sent := false
+	// 1) OSC 52：跨 SSH/TUI 把内容送到用户本地剪贴板的主通道。
+	if scr := c.tuiScreen(); scr != nil {
+		// TUI 下必须经 tcell 发送。绕过 tcell 直写 stderr 时它不知道屏幕上
+		// 多了东西，残留的 base64 尾巴会永远留在界面上（右下/右半边常见）；
+		// tcell 内部会按终端能力决定是否真的发出 OSC 52。
+		scr.SetClipboard([]byte(text))
+		sent = true
+	} else if !tuiOutputActive() {
 		osc52Set(text)
+		sent = true
 	}
-	setGlobalClipboard(text)
+	// 2) 本地直连 / WSLg：尽力写系统剪贴板。
+	if setGlobalClipboard(text) {
+		sent = true
+	}
+	return sent
 }
 
 // peek 只返回内部缓冲（不读系统剪贴板）。
@@ -125,22 +164,24 @@ func outputWithTimeout(name string, args ...string) string {
 }
 
 // setGlobalClipboard 把文本写入全局（X11/WinClip）剪贴板。仅本地直连或 WSLg 时生效。
-func setGlobalClipboard(text string) {
+// 返回是否有工具真正写入成功（没有任何工具/全部失败时为 false）。
+func setGlobalClipboard(text string) bool {
 	// 用 stdin 管道传给 xclip/xsel，避免大文本进 shell 命令行
 	if clip, err := exec.LookPath("xclip"); err == nil {
 		if runWithTimeout(clip, []string{"-selection", "clipboard"}, text) {
-			return
+			return true
 		}
 	}
 	if sel, err := exec.LookPath("xsel"); err == nil {
 		if runWithTimeout(sel, []string{"--clipboard", "--input"}, text) {
-			return
+			return true
 		}
 	}
 	// WSLg / 原生 Windows 终端：尝试 powershell.exe 的剪贴板 Set-Clipboard
 	if ps, err := exec.LookPath("powershell.exe"); err == nil {
-		runWithTimeout(ps, []string{"-NoProfile", "-Command", "$Input | Set-Clipboard -Raw", "-"}, text)
+		return runWithTimeout(ps, []string{"-NoProfile", "-Command", "$Input | Set-Clipboard -Raw", "-"}, text)
 	}
+	return false
 }
 
 // readLocalClipboard 读取本地（X11 / WSLg）剪贴板内容。读取失败返回空串。

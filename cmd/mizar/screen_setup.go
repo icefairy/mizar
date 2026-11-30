@@ -23,6 +23,11 @@ func (m *tuiModel) initScreen() error {
 	// SetScreen（a.screen == nil 时）会替我们调用 screen.Init()。
 	wrapped := &pasteSkipScreen{Screen: scr, skip: m.pasteBurstActive}
 	m.scr = wrapped
+	// 剪贴板：TUI 下 OSC 52 必须经 tcell 的屏幕发出（tcell 知道如何按终端能力
+	// 编码并排进自己的输出通道），见 clipboard.go 的 set/bindScreen。
+	if m.clip != nil {
+		m.clip.bindScreen(m.screen)
+	}
 	m.app.SetScreen(wrapped)
 	// 鼠标上报：跟随运行期开关（/mouse、MIZAR_MOUSE、config.mouse，见 platform_input.go）。
 	if MouseEnabled() {
