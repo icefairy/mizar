@@ -100,6 +100,20 @@ type HostFuncs struct {
 	// 注册 browser_open/goto/eval/click/type/snapshot/html/screenshot/tabs/new_tab/wait/close。
 	// nil 时不注册这些函数。
 	BrowserBridge *BrowserBridge
+	// PC-use（Windows 桌面自动化）宿主函数。参数与返回均为 JSON 字符串，
+	// 由 internal/win32 实现；非 Windows 构建返回明确错误。
+	// 字段始终非 nil 时 JS 全局函数才存在（main.go 负责接线）。
+	PcListWindows    func(argsJSON string) (string, error)
+	PcListControls   func(argsJSON string) (string, error)
+	PcGetWindowInfo  func(argsJSON string) (string, error)
+	PcActivateWindow func(argsJSON string) (string, error)
+	PcClick          func(argsJSON string) (string, error)
+	PcSendKey        func(argsJSON string) (string, error)
+	PcTypeText       func(argsJSON string) (string, error)
+	PcScreenshot     func(argsJSON string) (string, error)
+	PcOcr            func(argsJSON string) (string, error)
+	PcOcrVLM         func(argsJSON string) (string, error)
+	PcFindText       func(argsJSON string) (string, error)
 	// HookOn 注册挂载点回调：hook_on(eventName, jsCallback)。
 	// eventName 归一化（大小写/连字符/下划线不敏感）; jsCallback 为 JS 函数 (ctxJSON)=>string。
 	// nil 时不注册该函数。
@@ -181,6 +195,40 @@ func (e *Engine) registerHostFuncs() error {
 	}
 	if h.ShellExec != nil {
 		guarded("shell_exec", h.ShellExec)
+	}
+	// PC-use：窗口/控件/输入/截图/OCR，全部有 I/O 或子进程，纳入预算与超时控制。
+	if h.PcListWindows != nil {
+		guarded("pc_list_windows", h.PcListWindows)
+	}
+	if h.PcListControls != nil {
+		guarded("pc_list_controls", h.PcListControls)
+	}
+	if h.PcGetWindowInfo != nil {
+		guarded("pc_window_info", h.PcGetWindowInfo)
+	}
+	if h.PcActivateWindow != nil {
+		guarded("pc_activate_window", h.PcActivateWindow)
+	}
+	if h.PcClick != nil {
+		guarded("pc_click", h.PcClick)
+	}
+	if h.PcSendKey != nil {
+		guarded("pc_send_key", h.PcSendKey)
+	}
+	if h.PcTypeText != nil {
+		guarded("pc_type_text", h.PcTypeText)
+	}
+	if h.PcScreenshot != nil {
+		guarded("pc_screenshot", h.PcScreenshot)
+	}
+	if h.PcOcr != nil {
+		guarded("pc_ocr", h.PcOcr)
+	}
+	if h.PcOcrVLM != nil {
+		guarded("pc_ocr_vlm", h.PcOcrVLM)
+	}
+	if h.PcFindText != nil {
+		guarded("pc_find_text", h.PcFindText)
 	}
 	if h.LSPRegisterDiagnostic != nil {
 		reg("lsp_register_diagnostic", h.LSPRegisterDiagnostic)

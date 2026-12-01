@@ -72,6 +72,17 @@
 - mem_tokenize(text) — 记忆检索专用分词（CJK bigram + ASCII 整词）
 - mem_score(query, docs) — 批量计算记忆与查询的相似度
 - seg_pos(text) — 分词并标注词性（名词/动词/形容词等）
+- pc_list_windows(argsJSON) — 枚举顶层窗口（标题/类名/PID/矩形）
+- pc_list_controls(argsJSON) — 枚举窗口的子控件（含类名/控件ID/矩形）
+- pc_window_info(argsJSON) — 查询窗口信息（省略 hwnd 则取前台窗口）
+- pc_activate_window(argsJSON) — 激活/前置指定窗口
+- pc_click(argsJSON) — 在屏幕坐标模拟鼠标点击
+- pc_send_key(argsJSON) — 发送按键或组合键（CTRL+A / ALT+F4 / ENTER）
+- pc_type_text(argsJSON) — 输入文本（支持中文，SendInput Unicode）
+- pc_screenshot(argsJSON) — 屏幕截图并保存 PNG，返回文件与字节数
+- pc_ocr(argsJSON) — OCR 识别图片/屏幕，返回文本与文字坐标
+- pc_ocr_vlm(argsJSON) — 用多模态大模型识别截图文字（OCR 兜底）
+- pc_find_text(argsJSON) — 在屏幕上找文字并返回坐标（用于点击定位）
 - 写插件前如需某函数的完整参数/返回值/示例，用 doc_get(函数名) 查询完整文档（避免猜参数）
 
 完整文档用宿主函数 doc_get(name) 按需查询。

@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,6 +50,7 @@ import (
 	"mizar/internal/skills"
 	"mizar/internal/trust"
 	"mizar/internal/userhooks"
+	"mizar/internal/win32"
 )
 
 var version = "v0.8.14"
@@ -497,6 +499,140 @@ func main() {
 			b, _ := json.Marshal(llm.AIChatStreamDelta{Thinking: d.Thinking, Content: d.Content})
 			onDelta(string(b))
 		})
+	}
+
+	// ---- PC-use：Windows 桌面自动化宿主函数（窗口/控件/输入/截图/OCR）----
+	host.PcListWindows = win32.ListWindows
+	host.PcListControls = win32.ListControls
+	host.PcGetWindowInfo = win32.GetWindowInfo
+	host.PcActivateWindow = win32.ActivateWindow
+	host.PcClick = win32.Click
+	host.PcSendKey = win32.SendKey
+	host.PcTypeText = win32.TypeText
+	host.PcScreenshot = win32.Screenshot
+	ocrBackend := func(argsJSON string) string {
+		var a struct {
+			Backend string `json:"backend"`
+		}
+		_ = json.Unmarshal([]byte(argsJSON), &a)
+		b := strings.ToLower(strings.TrimSpace(a.Backend))
+		if b == "" {
+			b = strings.ToLower(strings.TrimSpace(os.Getenv("MIZAR_PC_OCR_BACKEND")))
+		}
+		if b == "" {
+			b = "auto"
+		}
+		return b
+	}
+	// pcOcrVLM：复用主程序 LLM 通道做视觉识别；坐标从图片像素换算回屏幕坐标。
+	pcOcrVLM := func(argsJSON string) (string, error) {
+		var a win32.OcrArgs
+		if err := json.Unmarshal([]byte(argsJSON), &a); err != nil {
+			return "", err
+		}
+		path := a.Path
+		tmp := false
+		if path == "" {
+			path = filepath.Join(os.TempDir(), fmt.Sprintf("mizar-vlm-%d.png", time.Now().UnixNano()))
+			tmp = true
+			shotJSON, _ := json.Marshal(win32.ScreenshotArgs{Path: path, X: a.X, Y: a.Y, W: a.W, H: a.H})
+			if _, err := win32.Screenshot(string(shotJSON)); err != nil {
+				return "", err
+			}
+		}
+		if tmp {
+			defer os.Remove(path)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		mime := "image/png"
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".jpg", ".jpeg":
+			mime = "image/jpeg"
+		case ".gif":
+			mime = "image/gif"
+		case ".webp":
+			mime = "image/webp"
+		}
+		zero := 0.0
+		req := llm.AIChatRequest{
+			System: "你是 OCR 引擎。只输出 JSON，不要解释，不要 Markdown 代码块。",
+			Messages: []llm.AIChatMsg{{Role: "user", Content: `识别图片中的全部可见文字。
+只输出如下 JSON（x/y/w/h 为图片像素坐标，左上角为原点）：
+{"text":"按阅读顺序拼接的全部文字","words":[{"text":"词","x":0,"y":0,"w":0,"h":0}]}`}},
+			Images:      []llm.AIChatImage{{Base64: base64.StdEncoding.EncodeToString(b), MIME: mime}},
+			Temperature: &zero,
+		}
+		out, err := client.AIChat(req)
+		if err != nil {
+			return "", fmt.Errorf("VLM OCR 失败: %w", err)
+		}
+		text := strings.TrimSpace(out)
+		if strings.HasPrefix(text, "```") {
+			if i := strings.IndexByte(text, '\n'); i >= 0 {
+				text = strings.TrimSuffix(text[i+1:], "```")
+				text = strings.TrimSpace(text)
+			}
+		}
+		var res win32.OcrResult
+		if err := json.Unmarshal([]byte(text), &res); err != nil {
+			return "", fmt.Errorf("VLM OCR 返回不是 JSON: %w: %s", err, out)
+		}
+		res.Backend = "vlm"
+		if res.Language == "" {
+			res.Language = "auto"
+		}
+		if res.Words == nil {
+			res.Words = []win32.OcrWord{}
+		}
+		for i := range res.Words {
+			res.Words[i].X += a.X
+			res.Words[i].Y += a.Y
+		}
+		outBytes, err := json.Marshal(res)
+		if err != nil {
+			return "", err
+		}
+		return string(outBytes), nil
+	}
+	host.PcOcrVLM = pcOcrVLM
+	host.PcOcr = func(argsJSON string) (string, error) {
+		switch ocrBackend(argsJSON) {
+		case "vlm":
+			return pcOcrVLM(argsJSON)
+		case "windows":
+			return win32.Ocr(argsJSON)
+		default: // auto：Windows 内置 OCR 优先，失败或空结果切 VLM
+			res, err := win32.Ocr(argsJSON)
+			if err == nil {
+				var r win32.OcrResult
+				if json.Unmarshal([]byte(res), &r) == nil && strings.TrimSpace(r.Text) != "" {
+					return res, nil
+				}
+				err = fmt.Errorf("windows OCR 结果为空")
+			}
+			vlm, vlmErr := pcOcrVLM(argsJSON)
+			if vlmErr == nil {
+				return vlm, nil
+			}
+			return "", fmt.Errorf("OCR 失败（windows: %v；vlm: %v）", err, vlmErr)
+		}
+	}
+	host.PcFindText = func(argsJSON string) (string, error) {
+		var a win32.FindTextArgs
+		if err := json.Unmarshal([]byte(argsJSON), &a); err != nil {
+			return "", err
+		}
+		if a.Text == "" {
+			return "", fmt.Errorf("pc_find_text: 需要 text")
+		}
+		ocrJSON, err := host.PcOcr(argsJSON)
+		if err != nil {
+			return "", err
+		}
+		return win32.FindTextInOcr(a.Text, ocrJSON)
 	}
 	// LSP 插件桥接：JS 插件用 lsp_register_diagnostic(name, fn) 注册诊断提供者。
 	// fn(uri string) => jsonString（诊断数组 [{startLine,startChar,endLine,endChar,severity,message,source}]）

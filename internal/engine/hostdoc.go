@@ -296,6 +296,56 @@ pos 标注: n名词 / v动词 / a形容词 / ns地名 / t时间 / d副词 等（
 用途: 检索记忆时可按名词/动词/形容词等词性过滤关键词。
 示例: const toks = JSON.parse(seg_pos("我爱北京"));
 // toks -> [{"text":"我","pos":"r"},{"text":"爱","pos":"v"},{"text":"北京","pos":"ns"}]`},
+
+	// ---- PC-use（Windows 桌面自动化）----
+	{Name: "pc_list_windows", Brief: "枚举顶层窗口（标题/类名/PID/矩形）", Full: `pc_list_windows(argsJSON) -> string(JSON)
+枚举当前可见顶层窗口。参数: {title?:string 子串过滤, class?:string 类名精确过滤, pid?:number}
+返回: [{"hwnd":number,"title":string,"class":string,"pid":number,"x":number,"y":number,"w":number,"h":number,"visible":bool}]
+示例: pc_list_windows('{"title":"记事本"}')
+注意: 仅 Windows 构建可用；其他平台返回错误。`},
+	{Name: "pc_list_controls", Brief: "枚举窗口的子控件（含类名/控件ID/矩形）", Full: `pc_list_controls(argsJSON) -> string(JSON)
+用 EnumChildWindows 枚举后代控件（含各级子窗口）。参数: {hwnd:number 必填, title?:string, class?:string, max?:number 默认500}
+返回: [{"hwnd":number,"title":string,"class":string,"id":number,"x":number,"y":number,"w":number,"h":number,"visible":bool,"enabled":bool}]
+示例: const cs = JSON.parse(pc_list_controls('{"hwnd":123456}'))`},
+	{Name: "pc_window_info", Brief: "查询窗口信息（省略 hwnd 则取前台窗口）", Full: `pc_window_info(argsJSON) -> string(JSON)
+参数: {hwnd?:number} —— 0 或省略表示当前前台窗口。
+返回: {"hwnd":number,"title":string,"class":string,"pid":number,"x":number,"y":number,"w":number,"h":number,"visible":bool,"foreground":bool}
+示例: pc_window_info('{}')  // 当前前台窗口`},
+	{Name: "pc_activate_window", Brief: "激活/前置指定窗口", Full: `pc_activate_window(argsJSON) -> string(JSON)
+参数: {hwnd:number} —— ShowWindow(SW_RESTORE)+SetForegroundWindow，必要时 AttachThreadInput 兜底。
+返回: {"ok":true}
+示例: pc_activate_window('{"hwnd":123456}')`},
+	{Name: "pc_click", Brief: "在屏幕坐标模拟鼠标点击", Full: `pc_click(argsJSON) -> string(JSON)
+参数: {x:number,y:number,button?:"left"|"right"|"middle",doubleClick?:bool}
+返回: {"ok":true}
+示例: pc_click('{"x":100,"y":200,"button":"left"}')`},
+	{Name: "pc_send_key", Brief: "发送按键或组合键（CTRL+A / ALT+F4 / ENTER）", Full: `pc_send_key(argsJSON) -> string(JSON)
+参数: {key:string} 支持用 + 连接的修饰键：CTRL/ALT/SHIFT/WIN，主键可为 ENTER/ESC/TAB/方向键/F1-F12 或单个字符。
+返回: {"ok":true}
+示例: pc_send_key('{"key":"CTRL+A"}'); pc_send_key('{"key":"ALT+F4"}')`},
+	{Name: "pc_type_text", Brief: "输入文本（支持中文，SendInput Unicode）", Full: `pc_type_text(argsJSON) -> string(JSON)
+参数: {text:string} —— ASCII 走 keybd_event，非 ASCII 走 SendInput KEYEVENTF_UNICODE，支持中文。
+返回: {"ok":true}
+示例: pc_type_text('{"text":"你好 Mizar"}')`},
+	{Name: "pc_screenshot", Brief: "屏幕截图并保存 PNG，返回文件与字节数", Full: `pc_screenshot(argsJSON) -> string(JSON)
+参数: {path:string 必填, x?:number, y?:number, w?:number, h?:number}；w/h 省略=主屏全屏。
+返回: {"path":string,"w":number,"h":number,"bytes":number}
+示例: pc_screenshot('{"path":"C:/temp/shot.png"}')`},
+	{Name: "pc_ocr", Brief: "OCR 识别图片/屏幕，返回文本与文字坐标", Full: `pc_ocr(argsJSON) -> string(JSON)
+参数: {path?:string 省略则自动截图, x?:number,y?:number,w?:number,h?:number, language?:string 如 zh-Hans-CN, backend?:"windows"|"vlm"|"auto"}
+返回: {"backend":string,"language":string,"text":string,"words":[{"text":string,"x":number,"y":number,"w":number,"h":number}]}
+backend=auto（默认）先试 Windows 内置 OCR，失败/空结果时自动切 VLM（需配置多模态模型）。
+示例: pc_ocr('{"backend":"auto"}')`},
+	{Name: "pc_ocr_vlm", Brief: "用多模态大模型识别截图文字（OCR 兜底）", Full: `pc_ocr_vlm(argsJSON) -> string(JSON)
+参数: {path?:string 省略则自动截图, prompt?:string}
+返回: {"backend":"vlm","language":string,"text":string,"words":[{"text":string,"x":number,"y":number,"w":number,"h":number}]}
+需要当前配置的模型支持图片输入；不支持时返回明确错误。
+示例: pc_ocr_vlm('{"path":"C:/temp/shot.png"}')`},
+	{Name: "pc_find_text", Brief: "在屏幕上找文字并返回坐标（用于点击定位）", Full: `pc_find_text(argsJSON) -> string(JSON)
+参数: {text:string 必填, path?:string, backend?:"windows"|"vlm"|"auto", x?:number,y?:number,w?:number,h?:number}
+返回: {"backend":string,"matches":[{"text":string,"x":number,"y":number,"w":number,"h":number}]}；坐标为命中文本的外接矩形。
+找不到时 matches 为空数组——调用方不应在空结果上盲目点击。
+示例: const m = JSON.parse(pc_find_text('{"text":"确定"}')); if (m.matches.length) pc_click(JSON.stringify({x:m.matches[0].x+m.matches[0].w/2,y:m.matches[0].y+m.matches[0].h/2}))`},
 }
 
 // hostDocIndex name -> HostDoc 查询索引（构建一次）。
