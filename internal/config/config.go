@@ -26,9 +26,16 @@ type Config struct {
 	Model         string `json:"model"`                    // 模型名
 	Thinking      bool   `json:"thinking,omitempty"`       // (deprecated) 旧版思考模式开关，由 ThinkingLevel 替代
 	ThinkingLevel string `json:"thinking_level,omitempty"` // 思考等级：auto/off/low/medium/high（空=auto）
-	ContextWindow int    `json:"context_window"`           // 上下文窗口（token）
-	MaxOutput     int    `json:"max_output,omitempty"`     // 模型单次输出上限（token，0=未知，用于摘要预算等）
-	MaxSteps      int    `json:"max_steps,omitempty"`      // 最大循环步数（0=默认 60）
+	// ThinkingStyle 思考参数下发方式（适配不同 OpenAI 兼容网关，空=effort）：
+	//   effort（默认）— 只发标准 reasoning_effort，不发非标准 thinking 字段
+	//                 （纯 OpenAI / 严格网关如 AMD token 平台，否则会 400）
+	//   both        — 同时发 thinking 与 reasoning_effort（兼容旧行为）
+	//   thinking    — 只发 thinking 字段
+	//   none        — 两者都不发
+	ThinkingStyle string `json:"thinking_style,omitempty"`
+	ContextWindow int    `json:"context_window"`       // 上下文窗口（token）
+	MaxOutput     int    `json:"max_output,omitempty"` // 模型单次输出上限（token，0=未知，用于摘要预算等）
+	MaxSteps      int    `json:"max_steps,omitempty"`  // 最大循环步数（0=默认 60）
 	// Retry 重试策略（nil = 使用默认值：maxRetries=2, baseDelayMs=1000）
 	RetryMaxRetries   int    `json:"retry_max_retries,omitempty"`   // LLM 失败最大重试次数（0=不重试）
 	RetryBaseDelayMs  int    `json:"retry_base_delay_ms,omitempty"` // LLM 重试初始退避毫秒（默认 1000）

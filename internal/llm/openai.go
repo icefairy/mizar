@@ -34,6 +34,14 @@ type OpenAI struct {
 	Client  *http.Client
 	// 思考等级（auto/off/low/medium/high），空串等价 auto
 	ThinkingLevel string
+	// ThinkingStyle 思考参数的下发方式，用于适配不同 OpenAI 兼容网关：
+	//   ""/"effort" — 只发标准 reasoning_effort，不发非标准 thinking 字段
+	//                 （默认；纯 OpenAI / 严格网关如 AMD token 平台，否则 400）
+	//   "both"     — 同时发 thinking（非标准，DeepSeek/Anthropic 风格）与
+	//                 reasoning_effort，兼容旧行为，需显式开启
+	//   "thinking" — 只发 thinking 字段，不发 reasoning_effort
+	//   "none"     — 两者都不发，由模型决定
+	ThinkingStyle string
 	// Params 运行时对话参数（temperature/top_p/max_tokens，Web UI 设置用）。
 	// nil = 不传，保持供应商默认。进程级生效，影响 Chat / ChatWithTools 全部路径。
 	Params *ChatParams
@@ -338,8 +346,29 @@ func (c *OpenAI) setThinking(req *chatReq) {
 }
 
 // setThinkingLevel 用指定等级设置思考参数（插件 ai_chat 用）。
-// level 取值: auto/off/low/medium/high。auto 和空串不传 thinking 参数。
+// level 取值: auto/off/low/medium/high。
+// 具体下发哪些字段由 ThinkingStyle 决定（见 OpenAI.ThinkingStyle）。
 func (c *OpenAI) setThinkingLevel(req *chatReq, level string) {
+	switch c.thinkingStyle() {
+	case styleNone:
+		// 两者都不发，交给模型默认。
+		return
+	case styleEffort:
+		// 只发标准 reasoning_effort，绝不发非标准的 thinking 字段。
+		if effort := c.reasoningEffort(level); effort != "" {
+			req.ReasoningEffort = effort
+		}
+		return
+	case styleThinking:
+		// 只发 thinking 字段。
+		if send, typ := c.hasThinking(level); send {
+			req.Thinking = &struct {
+				Type string `json:"type"`
+			}{Type: typ}
+		}
+		return
+	}
+	// styleBoth（默认）：保持旧行为，两个字段都发。
 	if send, typ := c.hasThinking(level); send {
 		req.Thinking = &struct {
 			Type string `json:"type"`
@@ -1395,6 +1424,34 @@ const (
 
 var thinkingOrder = []string{thinkingOff, thinkingLow, thinkingMedium, thinkingHigh, thinkingXHigh, thinkingMax, thinkingAuto}
 
+// 思考参数下发方式（ThinkingStyle）。
+const (
+	styleBoth     = "both"     // 同时发 thinking + reasoning_effort（兼容旧行为，需显式开启）
+	styleEffort   = "effort"   // 只发标准 reasoning_effort（默认）
+	styleThinking = "thinking" // 只发非标准 thinking 字段
+	styleNone     = "none"     // 两者都不发
+)
+
+// thinkingStyle 归一化 ThinkingStyle，空串视为 effort（默认只发标准字段）。
+func (o *OpenAI) thinkingStyle() string {
+	switch strings.ToLower(strings.TrimSpace(o.ThinkingStyle)) {
+	case "", styleEffort, "reasoning_effort", "reasoning":
+		return styleEffort
+	case styleBoth:
+		return styleBoth
+	case styleThinking:
+		return styleThinking
+	case styleNone, "off", "disabled":
+		return styleNone
+	}
+	return styleEffort
+}
+
+// SetThinkingStyle 设置思考下发方式（both/effort/thinking/none，空串=effort）。
+func (o *OpenAI) SetThinkingStyle(style string) {
+	o.ThinkingStyle = style
+}
+
 func (o *OpenAI) ThinkingEnabled() string {
 	if o.ThinkingLevel == "" {
 		return thinkingAuto
@@ -1476,6 +1533,7 @@ func (o *OpenAI) WithModel(model string) agent.LLM {
 		Model:         model,
 		Client:        o.Client,
 		ThinkingLevel: o.ThinkingLevel,
+		ThinkingStyle: o.ThinkingStyle,
 		Params:        o.Params,
 		userAgent:     o.userAgent,
 	}

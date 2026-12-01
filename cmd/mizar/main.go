@@ -550,6 +550,7 @@ func main() {
 	client := llm.NewOpenAI(*baseURL, *apiKey, *model)
 	if cfg, err := config.Load(config.DefaultPath()); err == nil {
 		client.SetThinkingLevel(cfg.ThinkingStr())
+		client.SetThinkingStyle(cfg.ThinkingStyle)
 		client.SetUserAgent(cfg.UserAgent)
 		mcpReg.SetUserAgent(cfg.UserAgent)
 	}

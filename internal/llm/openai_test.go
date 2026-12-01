@@ -222,6 +222,7 @@ func TestAIChat(t *testing.T) {
 	defer srv.Close()
 
 	client := NewOpenAI(srv.URL+"/v1", "test-key", "default-model")
+	client.SetThinkingStyle("both") // 本用例验证 thinking:{type} 序列化（both 语义）
 	temp := 0.3
 	req := AIChatRequest{
 		Model:       "gpt-4o",
@@ -392,7 +393,7 @@ func TestAIChatThinkingLevel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		req := &chatReq{}
-		c := &OpenAI{}
+		c := &OpenAI{ThinkingStyle: "both"} // 本用例验证等级→字段映射（both 语义）
 		c.setThinkingLevel(req, tt.level)
 		send := req.Thinking != nil
 		if send != tt.want {
@@ -405,6 +406,41 @@ func TestAIChatThinkingLevel(t *testing.T) {
 			if req.ReasoningEffort != tt.eff {
 				t.Errorf("setThinkingLevel(%q): effort=%q, want %q", tt.level, req.ReasoningEffort, tt.eff)
 			}
+		}
+	}
+}
+
+// TestThinkingStyle 验证不同 ThinkingStyle 下字段下发方式。
+func TestThinkingStyle(t *testing.T) {
+	// 严格网关（如 AMD token 平台）只接受标准 reasoning_effort，
+	// 任何情况下都不得下发非标准 thinking 字段。
+	tests := []struct {
+		style      string
+		level      string
+		wantThink  bool
+		wantEffort string
+	}{
+		{"", "high", false, "high"},       // 默认 effort：只发 reasoning_effort
+		{"both", "high", true, "high"},    // both：两个都发
+		{"both", "off", true, ""},         // both：off 仍发 thinking:disabled
+		{"effort", "off", false, ""},      // effort：off 什么都不发
+		{"effort", "high", false, "high"}, // effort：只发 reasoning_effort
+		{"effort", "auto", false, ""},     // effort：auto 不发
+		{"reasoning", "medium", false, "medium"},
+		{"thinking", "high", true, ""}, // thinking：只发 thinking
+		{"thinking", "off", true, ""},
+		{"none", "high", false, ""}, // none：都不发
+		{"off", "high", false, ""},  // 归一化为 none
+	}
+	for _, tt := range tests {
+		req := &chatReq{}
+		c := &OpenAI{ThinkingStyle: tt.style}
+		c.setThinkingLevel(req, tt.level)
+		if got := req.Thinking != nil; got != tt.wantThink {
+			t.Errorf("style=%q level=%q: thinking sent=%v, want %v", tt.style, tt.level, got, tt.wantThink)
+		}
+		if req.ReasoningEffort != tt.wantEffort {
+			t.Errorf("style=%q level=%q: effort=%q, want %q", tt.style, tt.level, req.ReasoningEffort, tt.wantEffort)
 		}
 	}
 }
