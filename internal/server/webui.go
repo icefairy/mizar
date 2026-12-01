@@ -2,16 +2,20 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -197,6 +201,45 @@ func webStorePath() string {
 	return filepath.Join(home, ".mizar", "webui.json")
 }
 
+// cachedFileServer 给前端静态资源补 ETag + Cache-Control。
+// embed.FS 的 ModTime 为零值，http.FileServer 不会生成 Last-Modified/ETag，
+// 浏览器只能每次全量下载；这里按内容 hash 生成稳定 ETag，命中 If-None-Match 返回 304。
+func cachedFileServer(next http.Handler, fsys http.FileSystem, maxAge int) http.Handler {
+	var mu sync.RWMutex
+	etags := make(map[string]string) // 懒加载缓存，避免每次读大文件算 hash
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := path.Clean(strings.TrimPrefix(r.URL.Path, "/"))
+		if name == "." || name == "/" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		mu.RLock()
+		etag := etags[name]
+		mu.RUnlock()
+		if etag == "" {
+			if f, err := fsys.Open(name); err == nil {
+				if data, err := io.ReadAll(f); err == nil {
+					sum := sha256.Sum256(data)
+					etag = `"` + hex.EncodeToString(sum[:8]) + `"`
+					mu.Lock()
+					etags[name] = etag
+					mu.Unlock()
+				}
+				_ = f.Close()
+			}
+		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(maxAge))
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // routes 注册 Web UI 端点（在 Server.routes 中调用）。
 func (s *Server) webRoutes() {
 	if !s.cfg.Web.Enabled {
@@ -208,7 +251,8 @@ func (s *Server) webRoutes() {
 		s.logf("webui 前端资源不可用（embed 与外部目录均失败）")
 		return
 	}
-	fileServer := http.FileServer(http.FS(s.frontend.fs))
+	fsys := http.FS(s.frontend.fs)
+	fileServer := cachedFileServer(http.FileServer(fsys), fsys, 3600)
 	s.mux.HandleFunc("/web/", func(w http.ResponseWriter, r *http.Request) {
 		// 去掉 "/web" 前缀（保留前导 /），让 FileServer 自己处理目录索引。
 		// 不能改写成 /index.html——那会触发 FileServer 的 canonical redirect 循环。
