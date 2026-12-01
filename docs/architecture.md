@@ -826,6 +826,16 @@ export function rpc_notify(params) {
 - 投递：后台 ticker 每 10 秒检查到期项，投递回调由 main.go 设置（打印到终端 + 日志）
 - 持久化：提醒记录在内存中，重启后丢失（dsh 通过 session log 持久化；mizar 简化为进程内）
 
+#### 15.2.10 任务书 + 系统级定时任务
+
+- 位置：`internal/systask/`（taskbook / schedule / store / backend_*）+ `internal/builtins/taskbook_tools.go`
+- 定位：mizar 不常驻。注册时把任务写入操作系统调度器，到点由系统拉起 `mizar -taskbook <文件>`
+- 任务书：`~/.mizar/taskbooks/*.md`，frontmatter 为 `name/schedule/workdir/model/enabled`，正文即任务内容
+- 调度：`every/daily/weekly/monthly/@hourly…` 或 5 段 cron；Linux 原样写 crontab（标记块隔离），Windows 映射为 schtasks
+- 记录：每次执行写 `~/.mizar/taskruns/<任务>/<时间>.json`（状态、耗时、输出、工具调用轨迹），会话同时落盘可用 `-session` 续接
+- 查看：`mizar -tasks` / `/tasks` / 内置工具 `task_list`
+- 与 15.2.9 的区别：schedule 是会话内提醒（进程内、不持久化）；任务是系统级计划任务（跨进程、持久化）
+
 ## 17. 参考
 
 - [Pi Agent](https://github.com/mariozechner/pi) —— 极简 + 自举的灵感，compaction/loop/RPC(steer) 设计参考

@@ -48,6 +48,7 @@ import (
 	"mizar/internal/sessionsearch"
 	"mizar/internal/shell"
 	"mizar/internal/skills"
+	"mizar/internal/systask"
 	"mizar/internal/trust"
 	"mizar/internal/userhooks"
 	"mizar/internal/win32"
@@ -201,6 +202,13 @@ func main() {
 		// 前端外部化助手：把内嵌前端释放到目录，改完 -serve 时外部目录生效
 		webuiOut = flag.String("webui-out", "", "把内嵌 Web UI 前端释放到该目录（默认 ~/.mizar/webui/，改完无需重编译）")
 		noAssets = flag.Bool("no-assets", false, "不释放内置插件/技能（默认首次运行自动释放到 ~/.mizar）")
+		// 任务书 + 系统级定时任务（Linux crontab / Windows schtasks）
+		taskbook     = flag.String("taskbook", "", "执行任务书（名称或 .md 路径）")
+		taskbookAdd  = flag.String("taskbook-add", "", "把任务书注册为系统定时任务")
+		taskbookDel  = flag.String("taskbook-remove", "", "注销系统定时任务")
+		taskbookDir  = flag.String("taskbook-dir", "", "任务书目录（默认 ~/.mizar/taskbooks）")
+		listTasks    = flag.Bool("tasks", false, "列出任务书、注册状态与最近运行后退出")
+		taskbookShow = flag.String("taskbook-show", "", "查看指定任务的运行记录后退出")
 	)
 	// 兼容别名：-server → -serve（Go flag 无别名机制，解析前替换）
 	// 避免用户拼写 -server 时直接 flag 报错
@@ -214,6 +222,78 @@ func main() {
 	if *showVer {
 		fmt.Println("mizar", versionString())
 		return
+	}
+
+	// —— 任务书：系统级定时任务管理（纯文件 + 操作系统调度器，不需要 LLM）——
+	if *taskbookDir == "" {
+		*taskbookDir = systask.TaskbooksDir()
+	}
+	if *listTasks {
+		fmt.Print(systask.OverviewText(*taskbookDir))
+		return
+	}
+	if *taskbookShow != "" {
+		fmt.Print(systask.LogsText(*taskbookShow, 20))
+		return
+	}
+	if *taskbookAdd != "" || *taskbookDel != "" {
+		if *taskbookDel != "" {
+			if err := systask.UnregisterTask(*taskbookDel); err != nil {
+				fmt.Fprintf(os.Stderr, "注销失败: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("✓ 已从 %s 注销任务 %s（任务书文件保留）\n", systask.NewBackend().Name(), *taskbookDel)
+		}
+		if *taskbookAdd != "" {
+			tb, err := systask.Resolve(*taskbookDir, *taskbookAdd)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "读取任务书失败: %v\n", err)
+				os.Exit(1)
+			}
+			exe, err := systask.ExecutablePath()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "定位 mizar 可执行文件失败: %v\n", err)
+				os.Exit(1)
+			}
+			if err := systask.RegisterTask(tb, exe); err != nil {
+				fmt.Fprintf(os.Stderr, "注册失败: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("✓ 已注册到 %s: %s（%s）\n", systask.NewBackend().Name(), tb.Name, tb.Spec.String())
+			fmt.Printf("  命令: %s\n", systask.CommandPreview(tb, exe))
+		}
+		return
+	}
+
+	// -taskbook：把任务书正文变成一次性任务，供系统调度器触发。
+	var taskBook *systask.TaskBook
+	if *taskbook != "" {
+		tb, err := systask.Resolve(*taskbookDir, *taskbook)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "读取任务书失败: %v\n", err)
+			os.Exit(1)
+		}
+		taskBook = tb
+		*task = tb.Prompt
+		if tb.Workdir != "" {
+			*workDir = tb.Workdir
+			if err := os.Chdir(tb.Workdir); err != nil {
+				fmt.Fprintf(os.Stderr, "进入任务书工作目录失败: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		modelSet := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "model" {
+				modelSet = true
+			}
+		})
+		if tb.Model != "" && !modelSet {
+			*model = tb.Model
+		}
+		if *sessionID == "" {
+			*sessionID = fmt.Sprintf("task-%s-%s", tb.Name, time.Now().Format("20060102-150405"))
+		}
 	}
 
 	// -export：把指定会话导出为自包含 HTML（P-6），不启动交互循环。
@@ -1209,6 +1289,10 @@ func main() {
 	for _, t := range builtins.ScheduleTools(schedReg) {
 		pm.RegisterBuiltin(t)
 	}
+	// 任务书工具：查看任务书、系统注册状态与运行记录
+	for _, t := range builtins.TaskbookTools(*taskbookDir) {
+		pm.RegisterBuiltin(t)
+	}
 	// 会话标题缓存
 	titleCache, _ := session.NewTitleCache(*sessDir)
 	// 从配置读取最大步数（0=默认 60）
@@ -1242,6 +1326,17 @@ func main() {
 		Ack:         "收到交接指令，正在生成 handoff.md…",
 		Run: func(args string) (string, error) {
 			return writeHandoff(wd, args, a), nil
+		},
+	})
+	// 注入 /tasks 命令：任务书 + 系统定时注册状态 + 最近运行
+	a.Commands.Register(agent.Command{
+		Name:        "tasks",
+		Description: "查看任务书、系统定时注册状态与最近运行（/tasks [名称] 查看某任务详情）",
+		Run: func(args string) (string, error) {
+			if name := strings.TrimSpace(args); name != "" {
+				return systask.LogsText(name, 20), nil
+			}
+			return systask.OverviewText(*taskbookDir), nil
 		},
 	})
 	// 注入 /templates 命令
@@ -2739,8 +2834,27 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		}
 		// 工具交换收集：任务结束落盘（与 TUI/interactive 一致）
 		var exchanges []agent.Message
+		// 任务书运行记录：过程（工具调用）与最终结果落盘，供 /tasks 查看
+		var runRec *systask.Run
+		var runTrace []systask.TraceItem
+		if taskBook != nil {
+			if rec, err := systask.BeginRun(taskBook.Name, *sessionID); err != nil {
+				log.Printf("任务记录创建失败（不影响执行）: %v", err)
+			} else {
+				runRec = rec
+			}
+		}
 		a.OnToolExchange = func(tool, args, reason, out string, err error) {
 			exchanges = append(exchanges, agent.ToolExchangeMessages(tool, args, reason, out, err)...)
+			if runRec != nil {
+				ti := systask.TraceItem{At: time.Now().Format("15:04:05"), Tool: tool, Args: truncateArgs(args), Reason: reason}
+				if err != nil {
+					ti.Error = err.Error()
+				} else {
+					ti.Result = out
+				}
+				runTrace = append(runTrace, ti)
+			}
 		}
 		// 压缩记录：追加式落盘（不改写历史），下次续接时重建为 summary + 保留范围。
 		// 对齐 pi 的 CompactionEntry —— 否则压缩成果只活在内存，跨进程续接会重复压缩。
@@ -2775,7 +2889,17 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		reply, err := a.Run(*task)
 		a.OnToolExchange = nil
 		if err != nil {
+			if runRec != nil {
+				_ = systask.FinishRun(runRec, reply, runTrace, err)
+			}
 			log.Fatalf("执行失败: %v", err)
+		}
+		if runRec != nil {
+			if err := systask.FinishRun(runRec, reply, runTrace, nil); err != nil {
+				log.Printf("任务记录落盘失败: %v", err)
+			} else {
+				log.Printf("任务记录已保存: %s", filepath.Join(systask.RunsDir(), taskBook.Name, runRec.ID+".json"))
+			}
 		}
 		fmt.Println("\n=== 最终回答 ===")
 		fmt.Println(reply)

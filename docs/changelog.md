@@ -1,3 +1,18 @@
+## [未发布] — 2026-12-01 任务书 + 系统级定时任务（Linux cron / Windows schtasks）
+
+### ✨ 新增
+
+- **任务书**：`~/.mizar/taskbooks/*.md`，frontmatter 写 `name/schedule/workdir/model/enabled`，
+  正文即 Agent 任务内容；支持 `every/daily/weekly/monthly/@hourly…` 与 5 段 cron。
+- **系统级调度（B 方案）**：mizar 不常驻，注册时写入操作系统调度器
+  （Linux 用户 crontab，标记块隔离不破坏原有条目；Windows `schtasks` 的 `Mizar\<name>` 任务），
+  到点由系统拉起 `mizar -taskbook <文件>`。
+- **运行记录**：每次执行写 `~/.mizar/taskruns/<任务>/<时间>.json`（状态、耗时、最终输出、
+  工具调用轨迹），同时以独立会话落盘，可用 `-session` 续接或导出。
+- **查看**：`mizar -tasks`、`mizar -taskbook-show <name>`、斜杠命令 `/tasks`、
+  内置工具 `task_list`（沙箱内只读）。
+- **管理**：`mizar -taskbook-add <name|path>` / `-taskbook-remove <name>`（注销保留任务书文件）。
+
 ## [未发布] — 2026-11-30 自定义 User-Agent 覆盖模型探测、MCP 与插件请求
 
 ### 🐛 修复
