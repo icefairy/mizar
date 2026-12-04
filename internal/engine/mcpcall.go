@@ -121,6 +121,36 @@ type mcpClient struct {
 	tr     mcp.Transport
 }
 
+// stderrTail 取传输层的 stderr 尾部（stdio 才有；HTTP 返回空）。
+func (c *mcpClient) stderrTail() string {
+	if c == nil {
+		return ""
+	}
+	if st, ok := c.tr.(*mcp.StdioTransport); ok {
+		return st.StderrTail()
+	}
+	return ""
+}
+
+// withStderr 把 stdio server 的 stderr 尾部附加到错误里。
+//
+// 为什么需要：MCP server 报「需要授权 / 请访问某 URL」时，这些提示通常打在 stderr 上，
+// 只回一个 "mcp rpc error" 会让模型完全瞎猜（于是出现「已知有 OAuth 却去开浏览器乱撞」）。
+// 这里把最近 stderr 一并回填，模型就能直接把授权地址交给用户。
+func withStderr(err error, c *mcpClient) error {
+	if err == nil {
+		return nil
+	}
+	tail := strings.TrimSpace(c.stderrTail())
+	if tail == "" {
+		return err
+	}
+	if len(tail) > 1200 {
+		tail = "…" + tail[len(tail)-1200:]
+	}
+	return fmt.Errorf("%w\n  server stderr(尾部): %s", err, tail)
+}
+
 // NewMCPRegistry 用配置创建注册表。nil/空配置时 mcp_call 报"未配置"。
 func NewMCPRegistry(conf []MCPServerConf) *MCPRegistry {
 	return &MCPRegistry{conf: conf, clients: make(map[string]*mcpClient), timeout: 30 * time.Second}
@@ -229,13 +259,26 @@ func (r *MCPRegistry) CallFn() MCPCallFn {
 		}
 		res, err := c.client.CallTool(ctx, c.tr, tool, args)
 		if err != nil {
-			return "", fmt.Errorf("mcp_call %s/%s: %w", server, tool, err)
+			return "", withStderr(fmt.Errorf("mcp_call %s/%s: %w", server, tool, err), c)
 		}
 		if res.IsError {
-			return "", fmt.Errorf("mcp_call %s/%s: server error: %s", server, tool, res.Text())
+			// server 返回 isError 时文本里常含「需要授权」提示；stderr 尾部同样可能有授权 URL。
+			msg := fmt.Errorf("mcp_call %s/%s: server error: %s", server, tool, res.Text())
+			if tail := strings.TrimSpace(c.stderrTail()); tail != "" {
+				msg = fmt.Errorf("%w\n  server stderr(尾部): %s", msg, truncateTail(tail, 1200))
+			}
+			return "", msg
 		}
 		return res.Text(), nil
 	}
+}
+
+// truncateTail 保留字符串尾部 n 字节（授权 URL 一般在最后几行）。
+func truncateTail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return "…" + s[len(s)-n:]
 }
 
 // get 惰性创建 server 连接（并发安全）。
@@ -273,7 +316,14 @@ func (r *MCPRegistry) get(name string, ctx context.Context) (*mcpClient, error) 
 		return nil, fmt.Errorf("mcp_call: server %q 未配置 command 或 url", name)
 	}
 	if err := client.Initialize(ctx, tr); err != nil {
+		tail := ""
+		if st, ok := tr.(*mcp.StdioTransport); ok {
+			tail = strings.TrimSpace(st.StderrTail())
+		}
 		tr.Close()
+		if tail != "" {
+			return nil, fmt.Errorf("mcp_call: 握手 %s: %w\n  server stderr(尾部): %s", name, err, truncateTail(tail, 1200))
+		}
 		return nil, fmt.Errorf("mcp_call: 握手 %s: %w", name, err)
 	}
 	c := &mcpClient{client: client, tr: tr}

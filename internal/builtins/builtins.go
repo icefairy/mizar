@@ -48,6 +48,7 @@ func All(skillsDir string, onPluginFileChanged func(path string) string) []plugi
 		toolSkill(skillsDir),
 		toolExitPlanMode(),
 		toolRespond(),
+		toolOpenURL(),
 	}
 	tools = append(tools, platformTools()...)
 	return tools

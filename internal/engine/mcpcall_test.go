@@ -177,3 +177,61 @@ func indexStr(s, sub string) int {
 // 防止 json/time 未使用的编译告警（保留给未来 HTTP 用例）。
 var _ = json.Marshal
 var _ = time.Second
+
+// TestMCPCallStderrHintOnAuth 调用失败时把 server stderr 尾部带进错误，
+// 让模型能拿到「请访问某 URL 授权」这类提示（而不是盲试/开浏览器乱撞）。
+func TestMCPCallStderrHintOnAuth(t *testing.T) {
+	// 一个只在 initialize 时正常应答、调用工具时打授权提示并退出的 server。
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	code := `package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+type rpcReq struct {
+	ID     int64  ` + "`json:\"id\"`" + `
+	Method string ` + "`json:\"method\"`" + `
+}
+
+func main() {
+	sc := bufio.NewScanner(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	for sc.Scan() {
+		var req rpcReq
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"protocolVersion": "2025-03-26", "capabilities": map[string]any{"tools": map[string]any{}},
+			}})
+		case "tools/call":
+			fmt.Fprintln(os.Stderr, "需要授权：请打开 https://auth.example.com/device?code=XYZ 完成登录")
+			os.Exit(1)
+		}
+	}
+}
+`
+	if err := os.WriteFile(src, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "auth-mcp")
+	if out, err := exec.Command("go", "build", "-o", bin, src).CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	reg := NewMCPRegistry([]MCPServerConf{{Name: "auth", Command: bin}})
+	defer reg.Close()
+	_, err := reg.CallFn()("auth", "do", "{}")
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if !containsStr(err.Error(), "auth.example.com/device") {
+		t.Fatalf("错误应带出 stderr 里的授权地址，实际: %v", err)
+	}
+}

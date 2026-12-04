@@ -37,6 +37,64 @@ type MCPError struct {
 
 func (e *MCPError) Error() string { return fmt.Sprintf("mcp error %d: %s", e.Code, e.Message) }
 
+// AuthError MCP HTTP 传输收到 401/403 时的错误。
+//
+// 这类错误几乎总是「需要用户本人完成 OAuth 授权」，不是模型能靠试错解决的：
+// 把授权相关的线索（WWW-Authenticate 里的 resource_metadata、Link 头、响应体）
+// 原样带出来，调用方据此提示用户打开链接授权即可。
+type AuthError struct {
+	StatusCode int
+	Challenge  string // WWW-Authenticate 头（通常含 resource_metadata="..."）
+	Resource   string // Link 头（可能含 rel="...authorization..."）
+	Body       string // 响应体片段
+}
+
+func (e *AuthError) Error() string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "mcp http %d: 需要授权（OAuth），这不是可以自动重试的错误", e.StatusCode)
+	if e.Challenge != "" {
+		fmt.Fprintf(&sb, "\n  WWW-Authenticate: %s", e.Challenge)
+	}
+	if e.Resource != "" {
+		fmt.Fprintf(&sb, "\n  Link: %s", e.Resource)
+	}
+	if e.Body != "" {
+		fmt.Fprintf(&sb, "\n  响应: %s", e.Body)
+	}
+	sb.WriteString("\n  处理方式：把上面的授权地址交给用户，由用户在浏览器里完成授权（必要时用系统默认浏览器自动打开）；" +
+		"不要用浏览器自动化去替用户登录，也不要反复重试。")
+	return sb.String()
+}
+
+// AuthURL 从错误线索中尽力提取一个可交给用户的授权/元数据 URL。
+// 返回空串表示没找到（此时应展示 Error() 全文让用户判断）。
+func (e *AuthError) AuthURL() string {
+	for _, s := range []string{e.Challenge, e.Resource} {
+		if u := firstURL(s); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+// firstURL 从一段文本里提取第一个 http(s) URL。
+func firstURL(s string) string {
+	for i := 0; i < len(s); i++ {
+		if !strings.HasPrefix(s[i:], "http://") && !strings.HasPrefix(s[i:], "https://") {
+			continue
+		}
+		j := i
+		for j < len(s) && !strings.ContainsRune(" \t\r\n\"'<>),;", rune(s[j])) {
+			j++
+		}
+		if u := strings.TrimRight(s[i:j], ".,;:"); u != "" {
+			return u
+		}
+		i = j
+	}
+	return ""
+}
+
 // rpcRequest JSON-RPC 请求。
 type rpcRequest struct {
 	JSONRPC string `json:"jsonrpc"`
@@ -175,6 +233,33 @@ type StdioTransport struct {
 	scanner *bufio.Scanner
 	mu      sync.Mutex
 	pending map[int64]chan json.RawMessage
+	// stderrTail 保留子进程 stderr 的尾部若干字节。
+	// 很多 MCP server 把「需要授权」提示与 OAuth 授权 URL 打到 stderr，
+	// 早先直接 io.Discard 会让调用方完全看不到，模型只能靠盲试/浏览器自动化乱撞。
+	stderrMu   sync.Mutex
+	stderrTail []byte
+	// closed 标记子进程 stdout 已结束（进程退出），用于让等待中的调用立即失败。
+	closed bool
+}
+
+// stderrTailMax stderr 尾部保留上限（够放一条授权 URL + 若干行提示）。
+const stderrTailMax = 8 << 10
+
+// StderrTail 返回子进程 stderr 的尾部文本（最近 stderrTailMax 字节）。
+func (t *StdioTransport) StderrTail() string {
+	t.stderrMu.Lock()
+	defer t.stderrMu.Unlock()
+	return string(t.stderrTail)
+}
+
+// appendStderr 追加 stderr 数据到尾部环形缓冲。
+func (t *StdioTransport) appendStderr(p []byte) {
+	t.stderrMu.Lock()
+	defer t.stderrMu.Unlock()
+	t.stderrTail = append(t.stderrTail, p...)
+	if n := len(t.stderrTail); n > stderrTailMax {
+		t.stderrTail = append([]byte(nil), t.stderrTail[n-stderrTailMax:]...)
+	}
 }
 
 // NewStdioTransport 启动 MCP 服务器子进程。
@@ -189,19 +274,28 @@ func NewStdioTransport(ctx context.Context, command string, args ...string) (*St
 		return nil, err
 	}
 	stderr, _ := cmd.StderrPipe()
-	go func() {
-		defer func() { _ = recover() }()
-		// 丢弃 stderr，避免管道阻塞
-		_, _ = io.Copy(io.Discard, stderr)
-	}()
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", command, err)
-	}
 	tr := &StdioTransport{
 		cmd:     cmd,
 		stdin:   stdin,
 		scanner: bufio.NewScanner(stdout),
 		pending: make(map[int64]chan json.RawMessage),
+	}
+	go func() {
+		defer func() { _ = recover() }()
+		// 读 stderr 并保留尾部（不能只是丢弃：授权 URL 常打在这里）。
+		buf := make([]byte, 4096)
+		for {
+			n, err := stderr.Read(buf)
+			if n > 0 {
+				tr.appendStderr(buf[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start %s: %w", command, err)
 	}
 	go tr.readLoop()
 	return tr, nil
@@ -238,11 +332,25 @@ func (t *StdioTransport) readLoop() {
 		ch <- resp.Result
 		close(ch)
 	}
+	// stdout 关闭（子进程退出）：立刻唤醒所有等待中的调用，
+	// 否则每个调用都要干等到 ctx 超时（30s）才报错——授权失败类 server 常直接退出。
+	t.mu.Lock()
+	t.closed = true
+	for id, ch := range t.pending {
+		delete(t.pending, id)
+		ch <- nil
+		close(ch)
+	}
+	t.mu.Unlock()
 }
 
 // Call 实现 Transport。
 func (t *StdioTransport) Call(ctx context.Context, req rpcRequest) (json.RawMessage, error) {
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, fmt.Errorf("mcp server 已退出（%s）: %s", t.cmd.Path, truncate(strings.TrimSpace(t.StderrTail()), 500))
+	}
 	ch := make(chan json.RawMessage, 1)
 	t.pending[req.ID] = ch
 	t.mu.Unlock()
@@ -333,6 +441,16 @@ func (t *HTTPTransport) Call(ctx context.Context, req rpcRequest) (json.RawMessa
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+		// 401/403 往往是「需要 OAuth 授权」：把 WWW-Authenticate 与资源元数据地址带出来，
+		// 让调用方能直接把授权 URL 交给用户，而不是盲试/开浏览器乱撞。
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, &AuthError{
+				StatusCode: resp.StatusCode,
+				Challenge:  resp.Header.Get("WWW-Authenticate"),
+				Resource:   resp.Header.Get("Link"),
+				Body:       truncate(string(body), 500),
+			}
+		}
 		return nil, fmt.Errorf("mcp http %d: %s", resp.StatusCode, truncate(string(body), 300))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))

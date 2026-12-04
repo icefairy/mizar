@@ -1,3 +1,25 @@
+## [未发布] — 2026-12-04 MCP 授权场景不再乱撞：错误带出授权地址 + 新增 open_url 工具
+
+### ✨ 新增
+
+- **`open_url` 内置工具**：`{url, print_only?}`，用系统默认浏览器打开 URL
+  （Linux `xdg-open`、macOS `open`、Windows `rundll32 url.dll,FileProtocolHandler`），
+  只接受 http/https。用于把 OAuth 授权地址一步交给用户。
+
+### 🐛 修复
+
+- **MCP 遇到 OAuth 授权时「不聪明」**：此前 stdio server 的 stderr 被 `io.Discard` 直接丢弃，
+  HTTP 401 也只回一句 `mcp http 401: ...`，模型拿不到任何授权线索，只能反复重试甚至尝试
+  用浏览器自动化替用户登录。现在：
+  - stdio 传输**保留 stderr 尾部**（8KB 环形缓冲，`StderrTail()`），`mcp_call` 失败/`isError`/握手
+    失败时把它附在错误里——授权提示与 URL 通常就打在 stderr。
+  - HTTP 401/403 返回新的 `mcp.AuthError`，带出 `WWW-Authenticate`、`Link` 头与响应体片段，
+    `AuthURL()` 可解析出授权/资源元数据地址；错误文案明确写「交给用户授权，不要浏览器自动化、不要重试」。
+  - stdio 子进程退出（stdout EOF）时立刻唤醒所有等待中的 RPC 调用并报「server 已退出」，
+    不再让每次调用干等 30s 超时（授权失败类 server 常直接退出）。
+- **系统提示补充「需要用户授权时（OAuth / 登录）」一节**：明确 401/403、`WWW-Authenticate`、
+  「请访问某 URL 完成授权」出现时，正确做法是用 `open_url` 或直接打印地址交给用户本人完成授权。
+
 ## [未发布] — 2026-12-04 默认模型更名为 deepseek-flash
 
 ### 🔧 变更

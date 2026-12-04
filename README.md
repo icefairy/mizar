@@ -363,6 +363,7 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 - **`worktree_create` / `worktree_leave` / `worktree_list`**：git worktree 隔离，配合 `delegate_task` 的 `working_dir` 在独立工作树里跑实验性改动
 - **`tool_search`**：延迟工具加载——`tool_inject_mode=index` 时按名称/关键词加载被推迟注入的工具 schema
 - **`session_search`**：跨全部历史会话的全文检索（SQLite FTS5 增量索引；搜索/上下文/整段/列表四模式）
+- **`open_url`**：用系统默认浏览器打开授权/登录 URL（`{url, print_only?}`）。遇到 OAuth 授权场景（MCP server 401、CLI 打印设备码链接）时，把地址一步交给用户，而不是让 agent 去开浏览器自动化替用户登录
 其他能力：文件模糊搜索（`files_fuzzy`）、大文件有界分段读取（`fs_read_range`，单次 4MB）、文档格式解析（PDF/DOCX/XLSX）、图片读取（多模态网关，`image_read` 开）、Bash 详细截断警告、原生 OpenAI function calling 工具调用。
 
 ### 3. 宿主函数（Host Functions）
@@ -378,7 +379,10 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 - **中文分词**：`seg_cut` / `seg_pos`
 - **纯函数**：`time` / `uuid` / `base64` / `sha256` / `path` / `url`
 - **Token 计数**：`count_tokens`
-- **MCP 调用**：`mcp_call` 调用外部 MCP 服务器（配置在独立的 `~/.mizar/mcp.json`）
+- **MCP 调用**：`mcp_call` 调用外部 MCP 服务器（配置在独立的 `~/.mizar/mcp.json`）。
+  鉴权失败时会把线索带进错误信息——HTTP 401/403 附 `WWW-Authenticate`/`Link` 头并解析出授权地址，
+  stdio server 保留 stderr 尾部（授权 URL 常打在这里）；子进程退出会立刻让调用失败而不是干等 30s 超时。
+  配合 `open_url` 工具，遇到 OAuth 时直接让用户本人打开链接授权
 - **MCP 服务端**：`--serve --token` 后 `POST /mcp` 把 Mizar 的工具暴露给 Claude/CodeBuddy/Cursor 等 MCP 客户端（见 [`docs/mcp-server.md`](docs/mcp-server.md)）
 
 ### 4. 插件系统

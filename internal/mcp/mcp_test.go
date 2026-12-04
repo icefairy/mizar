@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -228,4 +229,58 @@ func TestToolResultText(t *testing.T) {
 		t.Fatalf("text=%q", res.Text())
 	}
 	_ = fmt.Sprint()
+}
+
+// TestHTTPAuthError 401/403 时返回 AuthError，并把 WWW-Authenticate 里的授权地址带出来。
+func TestHTTPAuthError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate",
+			`Bearer resource_metadata="https://auth.example.com/.well-known/oauth-protected-resource"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tr := NewHTTPTransport(srv.URL, 5*time.Second)
+	defer tr.Close()
+	err := NewClient("auth", "test", "0.1").Initialize(ctx, tr)
+	if err == nil {
+		t.Fatal("expected auth error")
+	}
+	var ae *AuthError
+	if !errors.As(err, &ae) {
+		t.Fatalf("want *AuthError, got %T: %v", err, err)
+	}
+	if ae.StatusCode != 401 {
+		t.Fatalf("status=%d", ae.StatusCode)
+	}
+	if got := ae.AuthURL(); got != "https://auth.example.com/.well-known/oauth-protected-resource" {
+		t.Fatalf("AuthURL=%q", got)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "需要授权") || !strings.Contains(msg, "不要用浏览器自动化") {
+		t.Fatalf("错误信息应引导用户自行授权: %s", msg)
+	}
+}
+
+// TestStdioStderrTail 保留 stderr 尾部：授权 URL 常打在这里，不能丢。
+func TestStdioStderrTail(t *testing.T) {
+	script := `echo "To authorize, open https://example.com/device?code=ABC123" >&2; sleep 5`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tr, err := NewStdioTransport(ctx, "sh", "-c", script)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer tr.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(tr.StderrTail(), "code=ABC123") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("stderr 尾部未保留授权提示: %q", tr.StderrTail())
 }

@@ -110,6 +110,9 @@ SQL 数组一个事务执行，任一失败整体回滚。返回 {"rowsAffected"
 	{Name: "mcp_call", Brief: "调用外部 MCP server 工具", Full: `mcp_call(server, tool, argsJSON) -> string
 调用配置的 MCP server 工具。server 须在 ~/.mizar/mcp.json 里配置（stdio 命令或 HTTP URL）。
 覆盖 db_query 白名单外的长尾能力（Redis/Kafka/MongoDB/ClickHouse 等）。
+鉴权失败（HTTP 401/403、server 返回 isError、或 stderr 里出现授权提示）时，错误信息会带出
+WWW-Authenticate / stderr 尾部等线索：此时**不要**反复重试、**不要**用浏览器自动化替用户登录，
+直接把授权 URL 交给用户（或用 open_url 工具在默认浏览器打开）。
 示例: mcp_call("redis", "get", json_encode({key: "foo"}))`},
 	{Name: "hook_on", Brief: "注册生命周期回调", Full: `hook_on(event, callback) -> void
 注册 Agent 生命周期挂载点回调。callback 签名 (ctxJSON: string) => string。
