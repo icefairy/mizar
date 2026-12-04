@@ -20,7 +20,7 @@
 
 ```bash
 mizar --serve --addr :3003 --token your-token \
-  --base-url http://127.0.0.1:3002/v1 --model deepseek-v4-flash
+  --base-url http://127.0.0.1:3002/v1 --model deepseek-flash
 ```
 
 | 参数 | 默认 | 说明 |
@@ -62,7 +62,7 @@ curl http://127.0.0.1:3003/v1/models -H "Authorization: Bearer $TOKEN"
 ```
 
 ```json
-{"object":"list","data":[{"id":"deepseek-v4-flash","object":"model","created":1792025182,"owned_by":"mizar"}]}
+{"object":"list","data":[{"id":"deepseek-flash","object":"model","created":1792025182,"owned_by":"mizar"}]}
 ```
 
 ### 1.2 `POST /v1/chat/completions`
@@ -83,23 +83,23 @@ curl http://127.0.0.1:3003/v1/models -H "Authorization: Bearer $TOKEN"
 ```bash
 curl -X POST http://127.0.0.1:3003/v1/chat/completions \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"只回复：pong"}]}'
+  -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"只回复：pong"}]}'
 ```
 
 ```json
 {"id":"chatcmpl-1792025190771269391","object":"chat.completion","created":1792025190,
- "model":"deepseek-v4-flash",
+ "model":"deepseek-flash",
  "choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}]}
 ```
 
 **流式**（`stream:true`，SSE `chat.completion.chunk`）：
 
 ```
-data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"deepseek-v4-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"deepseek-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"deepseek-v4-flash","choices":[{"index":0,"delta":{"content":"1、2、3 ✅"},"finish_reason":null}]}
+data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"1、2、3 ✅"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"deepseek-v4-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"deepseek-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
 ```
@@ -136,7 +136,7 @@ curl -X POST http://127.0.0.1:3003/rpc -H "Authorization: Bearer $TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"system.ping"}'
 ```
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"pong":true,"model":"deepseek-v4-flash"}}
+{"jsonrpc":"2.0","id":1,"result":{"pong":true,"model":"deepseek-flash"}}
 ```
 
 ```bash
@@ -273,15 +273,15 @@ curl -b ck.txt -X POST http://127.0.0.1:3003/web/api/run \
 # 4) 设置：切模型 + 调温度 + 思考等级
 curl -b ck.txt -X POST http://127.0.0.1:3003/web/api/settings \
   -H "Content-Type: application/json" \
-  -d '{"model":"deepseek-v4-flash","thinking":"high","temperature":0.3,"top_p":0.9,"max_tokens":4096}'
+  -d '{"model":"deepseek-flash","thinking":"high","temperature":0.3,"top_p":0.9,"max_tokens":4096}'
 ```
 
 实测响应：
 
 ```json
 // GET /web/api/me
-{"username":"admin","model":"deepseek-v4-flash",
- "settings":{"model":"deepseek-v4-flash","temperature":0.3,"top_p":0.9,"max_tokens":4096,"thinking":"high"}}
+{"username":"admin","model":"deepseek-flash",
+ "settings":{"model":"deepseek-flash","temperature":0.3,"top_p":0.9,"max_tokens":4096,"thinking":"high"}}
 
 // POST /web/api/chat
 {"reply":"我是开阳（Mizar）的对话助手。"}
@@ -297,7 +297,7 @@ curl -b ck.txt -X POST http://127.0.0.1:3003/web/api/settings \
 ### `GET /admin/status`
 
 ```json
-{"services":{"http":true,"jsonrpc":true,"ws":true},"model":"deepseek-v4-flash"}
+{"services":{"http":true,"jsonrpc":true,"ws":true},"model":"deepseek-flash"}
 ```
 
 ### `POST /admin/switch`

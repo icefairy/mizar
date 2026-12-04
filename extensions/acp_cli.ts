@@ -121,7 +121,7 @@ const CLI_MODELS: any = {
   "glm-5.3-flash":      "glm-5.3-flash",
   "glm-5.2-flash":      "glm-5.3-flash",   // 不存在则就近
   "glm-5.3":            "glm-5.3",
-  "deepseek-v4-flash":  "deepseek-v4.1-flash",
+  "deepseek-flash":  "deepseek-v4.1-flash",
   "deepseek-v4.1-flash":"deepseek-v4.1-flash",
   "deepseek-v4-pro":    "deepseek-v4-pro",
   "flash":              "hy4flash",

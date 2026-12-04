@@ -15,7 +15,7 @@ func TestWizardParse(t *testing.T) {
 		{"/provider", "provider", ""},
 		{"/provider http://127.0.0.1:3002/v1", "provider", "http://127.0.0.1:3002/v1"},
 		{"/model", "model", ""},
-		{"/model deepseek-v4-flash", "model", "deepseek-v4-flash"},
+		{"/model deepseek-flash", "model", "deepseek-flash"},
 		{"/think on", "think", "on"},
 		{"/context 128000", "context", "128000"},
 		{"/context auto", "context", "auto"},

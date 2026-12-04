@@ -123,7 +123,7 @@ Markdown 渲染（长代码行 / 宽表格 / 超长单词）以前会撑出横�
 
 ```
 /provider list                                列出已记住的供应商（* 标记当前）
-/provider add home http://127.0.0.1:3002/v1 sk-xxx deepseek-v4-flash
+/provider add home http://127.0.0.1:3002/v1 sk-xxx deepseek-flash
 /provider add tunnel https://tunnel.example.com/v1 sk-yyy
 /provider use tunnel                          一条命令切过去
 /provider del home
@@ -464,7 +464,7 @@ index 模式下的具体规则：
 ### 6. Server 模式（持久运行 + 三种接入协议）
 ```bash
 ./mizar --serve --addr :3003 --token your-token \
-  --base-url http://127.0.0.1:3002/v1 --model deepseek-v4-flash
+  --base-url http://127.0.0.1:3002/v1 --model deepseek-flash
 ```
 
 | 接入方式 | 端点 | 用法 |
@@ -866,7 +866,7 @@ chmod +x mizar
   # /zig new-wasm ./mykernel       生成 Zig wasm 内核骨架（形态A：内嵌计算内核）
 
 # 也可通过命令行 flag 一次性指定（跳过交互配置）
-./mizar -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-v4-flash
+./mizar -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
 ```
 
 ```bash

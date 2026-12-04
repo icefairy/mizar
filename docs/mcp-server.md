@@ -17,7 +17,7 @@ MCP 端点和 OpenAI / JSON-RPC 服务共用 `--serve` 进程：
 
 ```bash
 mizar --serve --addr :3003 --token your-token \
-  --base-url http://127.0.0.1:3002/v1 --model deepseek-v4-flash
+  --base-url http://127.0.0.1:3002/v1 --model deepseek-flash
 ```
 
 MCP 地址就是：

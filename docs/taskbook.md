@@ -20,7 +20,7 @@ mizar 本身不驻留进程：注册时把任务写入操作系统调度器
 name: daily-report          # 可选，默认取文件名；只允许字母数字与 . _ -
 schedule: daily 09:00       # 必填，见下方写法
 workdir: ~/work/repo        # 可选，执行前切换目录
-model: deepseek-v4-flash    # 可选，覆盖默认模型
+model: deepseek-flash    # 可选，覆盖默认模型
 enabled: true               # 可选，false 时不参与注册
 ---
 检查昨天的 CI 结果，汇总失败用例，并把报告写到 reports/daily.md。

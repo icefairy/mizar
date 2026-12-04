@@ -481,7 +481,7 @@ func fetchModels(client *http.Client, url, apiKey, userAgent string) ([]string, 
 
 // knownWindows 常见模型上下文窗口（token），未知模型回退 DefaultContextWindow。
 var knownWindows = map[string]int{
-	"deepseek-v4-flash": 1000000,
+	"deepseek-flash": 1000000,
 	"deepseek-v3":       128000,
 	"deepseek-r1":       128000,
 	"qwen3-35b":         131072,

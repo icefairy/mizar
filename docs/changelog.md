@@ -1,3 +1,13 @@
+## [未发布] — 2026-12-04 默认模型更名为 deepseek-flash
+
+### 🔧 变更
+
+- **默认模型名 `deepseek-v4-flash` → `deepseek-flash`**：`-model` 命令行默认值
+  （`cmd/mizar/main.go`）、上下文窗口预置表键名（`internal/config/config.go`）、
+  ACP CLI 别名表键名（`extensions/acp_cli.ts`，映射值仍为 `deepseek-v4.1-flash`）、
+  Web UI 输入框占位符与 README/docs 示例文案同步更新，相关测试用例一并改名。
+  旧名 `deepseek-v4-flash` 不再出现在仓库中。
+
 ## [未发布] — 2026-12-01 任务书 + 系统级定时任务（Linux cron / Windows schtasks）
 
 ### ✨ 新增

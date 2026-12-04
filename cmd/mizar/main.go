@@ -167,7 +167,7 @@ func main() {
 	var (
 		baseURL    = flag.String("base-url", "http://127.0.0.1:3002/v1", "OpenAI 兼容端点 (默认指向璇玑网关)")
 		apiKey     = flag.String("api-key", "", "API Key (可选)")
-		model      = flag.String("model", "deepseek-v4-flash", "模型名")
+		model      = flag.String("model", "deepseek-flash", "模型名")
 		extDir     = flag.String("ext", "", "插件目录 (默认 ~/.mizar/extensions)")
 		skillDir   = flag.String("skills", "skills", "技能目录")
 		workDir    = flag.String("workdir", "", "工作目录 (AGENTS.md 查找起点, 默认当前目录)")

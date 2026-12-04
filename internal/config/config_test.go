@@ -17,7 +17,7 @@ func TestConfigSaveLoad(t *testing.T) {
 	c := &Config{
 		BaseURL:       "http://127.0.0.1:3002/v1",
 		APIKey:        "sk-test",
-		Model:         "deepseek-v4-flash",
+		Model:         "deepseek-flash",
 		ThinkingLevel: "high",
 		ContextWindow: 1000000,
 	}
@@ -66,7 +66,7 @@ func TestListModels(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
 			"data": []map[string]any{
-				{"id": "deepseek-v4-flash", "object": "model"},
+				{"id": "deepseek-flash", "object": "model"},
 				{"id": "qwen3-35b", "object": "model"},
 			},
 		})
@@ -76,7 +76,7 @@ func TestListModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(models) != 2 || models[0] != "deepseek-v4-flash" || models[1] != "qwen3-35b" {
+	if len(models) != 2 || models[0] != "deepseek-flash" || models[1] != "qwen3-35b" {
 		t.Fatalf("models = %v", models)
 	}
 }
@@ -98,7 +98,7 @@ func TestProbeContextWindow(t *testing.T) {
 	}
 
 	// 2. 预置表命中
-	if got := ProbeContextWindow("http://127.0.0.1:1/v1", "deepseek-v4-flash", ""); got != 1000000 {
+	if got := ProbeContextWindow("http://127.0.0.1:1/v1", "deepseek-flash", ""); got != 1000000 {
 		t.Fatalf("known model context = %d, want 1000000", got)
 	}
 
