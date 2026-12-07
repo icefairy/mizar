@@ -331,3 +331,76 @@ func TestWriteUploadPartCleansUpOnError(t *testing.T) {
 		t.Fatalf("temp/partial files left behind: %+v", entries)
 	}
 }
+
+// 上传响应必须带文件绝对路径，供前端把它作为 @file:<abs> 随消息发送；
+// download 的 inline=1 用于前端缩略图预览（不设 attachment 否则图片显示为下载）。
+func TestWorkspaceUploadReturnsAbsPathAndInlinePreview(t *testing.T) {
+	srv, root := newWorkspaceTestServer(t)
+	conv := srv.web.store.create("agent")
+
+	rec := httptest.NewRecorder()
+	srv.handleWorkspaceUpload(rec, uploadReq(t, conv.ID, "/web/api/workspace/upload?conversation_id="+conv.ID,
+		map[string]string{"shot.png": "\x89PNG\r\n\x1a\n"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var up struct {
+		OK    bool `json:"ok"`
+		Files []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+			Size int64  `json:"size"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil {
+		t.Fatalf("upload json: %v", err)
+	}
+	if !up.OK || len(up.Files) != 1 {
+		t.Fatalf("unexpected upload resp: %+v", up)
+	}
+	want := filepath.Join(root, conv.ID, "shot.png")
+	if up.Files[0].Path != want {
+		t.Fatalf("path = %q, want %q", up.Files[0].Path, want)
+	}
+	if !filepath.IsAbs(up.Files[0].Path) {
+		t.Fatalf("path 应为绝对路径: %q", up.Files[0].Path)
+	}
+
+	// inline=1：可内联预览（无 attachment 头）
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/web/api/workspace/download?conversation_id="+conv.ID+
+		"&name=shot.png&inline=1", nil)
+	srv.handleWorkspaceDownload(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inline download code=%d", rec.Code)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); strings.Contains(cd, "attachment") {
+		t.Fatalf("inline 不应是 attachment: %q", cd)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/") {
+		t.Fatalf("Content-Type 应为图片: %q", ct)
+	}
+
+	// 默认仍是下载语义（向后兼容工作空间面板）
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/web/api/workspace/download?conversation_id="+conv.ID+"&name=shot.png", nil)
+	srv.handleWorkspaceDownload(rec, req)
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "attachment") {
+		t.Fatalf("默认应为 attachment: %q", cd)
+	}
+}
+
+// @file:<abs> 应展开成自然语言指令，模型才知道要调用 read 读取附件。
+func TestExpandFileRefs(t *testing.T) {
+	cases := map[string]string{
+		"看看这个图\n\n@file:/tmp/a.png": "看看这个图\n\n读取图片 /tmp/a.png",
+		"@file:/tmp/x.pdf 总结一下":     "读取文件 /tmp/x.pdf 总结一下",
+		"没有引用":                      "没有引用",
+		"@file:/a.png @file:/b.pdf": "读取图片 /a.png 读取文件 /b.pdf",
+	}
+	for in, want := range cases {
+		if got := expandFileRefs(in); got != want {
+			t.Fatalf("expandFileRefs(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

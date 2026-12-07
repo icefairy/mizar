@@ -22,6 +22,7 @@
   const pvName = $("pvName"), pvURL = $("pvURL"), pvKey = $("pvKey"), pvModel = $("pvModel");
   // 工作空间：附件按钮 + 上传面板
   const attachBtn = $("attachBtn"), fileInput = $("fileInput"), wsBtn = $("wsBtn");
+  const attachPreviewEl = $("attachPreview");
   const wsPanel = $("wsPanel"), wsClose = $("wsClose"), wsFilesEl = $("wsFiles"), wsRootEl = $("wsRoot"),
     wsUploadBtn = $("wsUploadBtn"), wsFileInput = $("wsFileInput"), wsUploadMsg = $("wsUploadMsg"),
     wsProgress = $("wsProgress"), wsProgressBar = $("wsProgressBar"), wsDropHint = $("wsDropHint");
@@ -1531,10 +1532,13 @@
     });
   }
   async function send() {
-    const text = input.value.trim();
-    if (!text) return;
+    const rawText = input.value.trim();
+    const suffix = attachSuffix();
+    // 只有附件、没有文字也允许发送（典型：贴一张图直接问"这是什么"）
+    if (!rawText && !suffix) return;
+    const text = suffix ? (rawText ? rawText + "\n\n" + suffix : suffix) : rawText;
     // /stop：立即停止当前任务（TUI 与 WebUI 通用命令，这里直接打 abort 接口）
-    if (/^\/(stop|abort|停止|取消)$/i.test(text)) {
+    if (/^\/(stop|abort|停止|取消)$/i.test(rawText)) {
       input.value = "";
       autoGrow();
       await requestStop();
@@ -1546,6 +1550,8 @@
     input.value = "";
     autoGrow();
     clearInputDraft();
+    // 附件已随本条消息发出：清空预览，避免重复附加到下一条
+    if (pendingAttach.length) { pendingAttach = []; renderAttachPreview(); }
     const convId = curConv;
     // 服务端当前正在跑的会话（可能不是本会话，也可能来自别的浏览器标签）。
     // 注意：busyConv 只是「本页发起的运行」的本地记录，不能代表服务端真实状态——
@@ -1782,7 +1788,74 @@
     if (!curConv) await createConv();
     return curConv;
   }
-  function uploadFiles(files) {
+  // 待发送附件（粘贴/拖入的图片文件）：发送时把这些路径拼进消息文本，
+  // 模型据 @file:<abs> 调用 read/image_describe 真正读取图片。
+  let pendingAttach = [];
+  // 在光标处插入文本（图文混排粘贴时保留文字部分）
+  function insertAtCursor(el, txt) {
+    const start = el.selectionStart == null ? el.value.length : el.selectionStart;
+    const end = el.selectionEnd == null ? el.value.length : el.selectionEnd;
+    el.value = el.value.slice(0, start) + txt + el.value.slice(end);
+    el.selectionStart = el.selectionEnd = start + txt.length;
+    autoGrow();
+  }
+  function attachURL(conv, name) {
+    return "/web/api/workspace/download?conversation_id=" + encodeURIComponent(conv) +
+      "&name=" + encodeURIComponent(name) + "&inline=1";
+  }
+  function isImageName(name) {
+    return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || "");
+  }
+  function renderAttachPreview() {
+    if (!attachPreviewEl) return;
+    attachPreviewEl.innerHTML = "";
+    if (!pendingAttach.length) { attachPreviewEl.classList.add("hidden"); return; }
+    attachPreviewEl.classList.remove("hidden");
+    pendingAttach.forEach((a, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "attach-chip";
+      chip.title = a.path;
+      const thumb = isImageName(a.name)
+        ? Object.assign(document.createElement("img"), { src: a.url, alt: a.name })
+        : Object.assign(document.createElement("div"), { className: "file-ico", textContent: "📄" });
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const nm = document.createElement("span");
+      nm.className = "fname"; nm.textContent = a.name;
+      const sz = document.createElement("span");
+      sz.className = "fsize"; sz.textContent = fmtSize(a.size);
+      meta.appendChild(nm); meta.appendChild(sz);
+      const rm = document.createElement("button");
+      rm.className = "rm"; rm.type = "button"; rm.textContent = "✕";
+      rm.title = "移除该附件（文件仍保留在工作空间）";
+      rm.addEventListener("click", () => {
+        pendingAttach.splice(idx, 1);
+        renderAttachPreview();
+        input.focus();
+      });
+      chip.appendChild(thumb); chip.appendChild(meta); chip.appendChild(rm);
+      attachPreviewEl.appendChild(chip);
+    });
+  }
+  function addAttachments(conv, saved) {
+    (saved || []).forEach((f) => {
+      if (!f || !f.path) return;
+      pendingAttach.push({
+        name: f.name || (f.path.split("/").pop()),
+        path: f.path,
+        size: f.size || 0,
+        url: attachURL(conv, f.name || ""),
+      });
+    });
+    renderAttachPreview();
+  }
+  // 待发送附件的消息后缀：把每个文件的绝对路径以 @file:<abs> 附在用户文本后。
+  function attachSuffix() {
+    if (!pendingAttach.length) return "";
+    return pendingAttach.map((a) => "@file:" + a.path).join("\n");
+  }
+  function uploadFiles(files, opts) {
+    const attach = !!(opts && opts.attach);
     const list = Array.from(files || []).filter((f) => f && typeof f.size === "number");
     if (!list.length) return;
     if (uploading) { flashQuick("正在上传，请稍候"); return; }
@@ -1818,9 +1891,24 @@
         }
         const names = (j.files || []).map((f) => f.name).join("、");
         if (wsUploadMsg) wsUploadMsg.textContent = "✓ 已上传 " + (j.files || []).length + " 个文件";
-        flashQuick("已上传：" + names);
-        // 与服务器落盘保持一致：历史里已插入一条普通 user 文本，模型下轮能读到。
-        if (conv === curConv && j.notice) addUserMsg(j.notice);
+        if (attach) {
+          // 粘贴/拖入：不进历史、不插入通知消息，而是挂到输入框上方，
+          // 用户继续打字后一起发送（发出去的消息带 @file:<abs>）。
+          addAttachments(conv, j.files);
+          const imgCount = (j.files || []).filter((f) => isImageName(f.name)).length;
+          if (imgCount && j.image_vision === false) {
+            // 图片已附加，但 read 不会把图片当视觉附件回传 → 模型读不到图内容。
+            flashQuick("已附加 " + (j.files || []).length + " 个文件；图片识别未开启，" +
+              "配置 image_read=true 后模型才能直接看图");
+          } else {
+            flashQuick("已附加 " + (j.files || []).length + " 个文件，发送时随消息一起带上");
+          }
+          input.focus();
+        } else {
+          flashQuick("已上传：" + names);
+          // 与服务器落盘保持一致：历史里已插入一条普通 user 文本，模型下轮能读到。
+          if (conv === curConv && j.notice) addUserMsg(j.notice);
+        }
         wsRefresh();
         api("/web/api/conversations").then((r) => { convs = r.conversations || []; renderConvList(); }).catch(() => {});
       };
@@ -1894,14 +1982,16 @@
     wsRefresh();
   }
   function closeWsPanel() { if (wsPanel) wsPanel.classList.add("hidden"); }
-  function bindDrop(el) {
+  function bindDrop(el, attach) {
     if (!el) return;
     el.addEventListener("dragover", (e) => { e.preventDefault(); el.classList.add("drag-over"); });
     el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
     el.addEventListener("drop", (e) => {
       e.preventDefault();
       el.classList.remove("drag-over");
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        uploadFiles(e.dataTransfer.files, { attach });
+      }
     });
   }
   if (attachBtn) attachBtn.addEventListener("click", () => fileInput && fileInput.click());
@@ -1913,10 +2003,17 @@
   if (wsPanel) wsPanel.addEventListener("click", (e) => { if (e.target === wsPanel) closeWsPanel(); });
   // 粘贴文件（截图/从文件管理器复制）直接上传；纯文本粘贴照常进输入框。
   input.addEventListener("paste", (e) => {
-    const files = e.clipboardData && e.clipboardData.files;
-    if (files && files.length) { e.preventDefault(); uploadFiles(files); }
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const files = cd.files;
+    if (!files || !files.length) return; // 纯文本粘贴交给浏览器默认行为
+    e.preventDefault();
+    // 图文混排粘贴（如从网页复制）：文字照常插入，文件走附加通道
+    const txt = cd.getData && cd.getData("text/plain");
+    if (txt) insertAtCursor(input, txt);
+    uploadFiles(files, { attach: true });
   });
-  bindDrop(composerEl);
+  bindDrop(composerEl, true);
   bindDrop(wsPanel ? wsPanel.querySelector(".ws-card") : null);
 
   sendBtn.addEventListener("click", send);

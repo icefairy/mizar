@@ -478,7 +478,7 @@ index 模式下的具体规则：
 | JSON-RPC 2.0 | `POST /rpc` | `agent.run` / `agent.steer` / `agent.abort` / `tools.list` / `system.ping` |
 | 插件 REST | `GET/POST /ext/<name>` | 插件导出的 `rpc_<name>` 直接当 REST 调（Bearer） |
 | WebSocket | `GET /ws` | 实时事件流 + 中途快速纠正（steer） |
-| Web UI | `GET /web/` | 浏览器界面：多会话 / 模型切换 / 对话参数 / 流式输出 |
+| Web UI | `GET /web/` | 浏览器界面：多会话 / 模型切换 / 对话参数 / 流式输出 / 粘贴图片随消息发送 |
 | 路由清单 | `GET /admin/routes` | 机器可读端点总表（含插件动态端点） |
 
 > 📖 **完整 API 文档（所有端点、请求/响应、示例）：[`docs/api.md`](docs/api.md)**

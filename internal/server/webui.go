@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -488,6 +489,31 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWebChat POST /web/api/chat {conversation_id,message} → 普通对话（不调用工具）
+// atFileRefRe 匹配用户输入里的 @file:<绝对路径>（WebUI 粘贴/拖入附件时自动附加）。
+var atFileRefRe = regexp.MustCompile(`@file:(\S+)`)
+
+// imageExtRe 图片扩展名（与 image_vision/read 工具识别的格式一致）。
+var imageExtRe = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|bmp|svg)$`)
+
+// expandFileRefs 把 @file:<路径> 展开成自然语言指令，与 TUI 的 resolveAtRef 行为对齐。
+//
+// 为什么需要：WebUI 的附件上传只把文件落到会话工作空间，模型并不知道用户"贴了张图"；
+// 用户消息末尾带上 @file:<abs> 后再转成指令，模型才会去读它。
+// 图片单独用「读取图片」措辞：模型据此优先走视觉通道（read 的视觉附件 P-7，
+// 或 image_describe 工具），而不是把二进制当文本读出一堆乱码。
+func expandFileRefs(s string) string {
+	if !strings.Contains(s, "@file:") {
+		return s
+	}
+	return atFileRefRe.ReplaceAllStringFunc(s, func(m string) string {
+		p := strings.TrimPrefix(m, "@file:")
+		if imageExtRe.MatchString(p) {
+			return "读取图片 " + p
+		}
+		return "读取文件 " + p
+	})
+}
+
 func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -502,6 +528,8 @@ func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 斜杠命令拦截：/compact、/list_plugins 等由命令注册表处理，不发给 LLM。
+	// @file: 引用展开（附件随消息一起发送 → 模型据此读文件/图片）
+	body.Message = expandFileRefs(body.Message)
 	if out, ok := s.dispatchWebCommand(body.Message, body.ConversationID); ok {
 		if body.ConversationID != "" {
 			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message})
@@ -758,6 +786,8 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "message required")
 		return
 	}
+	// @file: 引用展开（粘贴/拖入的附件随消息一起发送 → 模型据此读文件/图片）
+	body.Message = expandFileRefs(body.Message)
 	// 斜杠命令拦截：/compact、/list_plugins 等由命令注册表处理，不进入 Agent 循环。
 	if out, ok := s.dispatchWebCommand(body.Message, body.ConversationID); ok {
 		s.logf("web command: %s", truncateStr(body.Message, 80))
@@ -912,6 +942,8 @@ func (s *Server) handleWebSteer(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "content required")
 		return
 	}
+	// 打断消息也可能带附件（粘贴图片后直接打断当前任务）：同样展开 @file: 引用
+	body.Content = expandFileRefs(body.Content)
 	// 归属判断：多会话并发下按会话查，不再用全局 runConv（并发时会互相覆盖）
 	running := s.runLiveFor(body.ConversationID)
 	if body.ConversationID == "" {

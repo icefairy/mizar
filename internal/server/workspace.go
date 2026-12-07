@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"mizar/internal/agent"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -280,7 +281,9 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 			errJSON(w, http.StatusBadRequest, serr.Error())
 			return
 		}
-		saved = append(saved, map[string]any{"name": base, "saved_as": base, "size": n})
+		// path 给前端做「随消息一起发送」的引用（@file:<abs>）：模型据路径调 read/
+		// image_describe 处理。工作空间根目录始终是绝对路径，dst 可直接下发。
+		saved = append(saved, map[string]any{"name": base, "saved_as": base, "size": n, "path": dst})
 	}
 	if len(saved) == 0 {
 		errJSON(w, http.StatusBadRequest, "没有收到文件")
@@ -297,7 +300,12 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// touchTitle=false：上传提示不能抢走「新会话」的标题（首条真实提问才该成为标题）。
 	s.web.store.appendMsgRaw(convID, convMessage{Role: "user", Content: notice}, false)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": saved, "notice": notice})
+	// image_vision：read 工具能否把图片作为视觉附件回传（config image_read=true）。
+	// 前端据此提示用户「贴了图但模型看不了」，否则会得到「图片内容读不出来」的困惑。
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "files": saved, "notice": notice,
+		"image_vision": agent.ImageVisionEnabled(),
+	})
 }
 
 // writeUploadPart 把一份 multipart 文件写到 dst（同目录临时文件 + 原子 rename）。
@@ -358,7 +366,13 @@ func (s *Server) handleWorkspaceDownload(w http.ResponseWriter, r *http.Request)
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+urlPathEscape(name))
+	// 默认下载（attachment）；?inline=1 供 <img>/<video> 直接预览（如已附加图片缩略图），
+	// 否则浏览器会把 attachment 当下载处理，预览区显示裂图。
+	if r.URL.Query().Get("inline") == "" {
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+urlPathEscape(name))
+	} else {
+		w.Header().Set("Content-Disposition", "inline")
+	}
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
