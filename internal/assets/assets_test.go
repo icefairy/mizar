@@ -3,6 +3,7 @@ package assets
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -38,5 +39,23 @@ func TestReleaseNoOverwrite(t *testing.T) {
 	r3 := Release(ext, sk)
 	if len(r3.Written) == 0 {
 		t.Fatal("缺失文件应被补回")
+	}
+}
+
+// wb_market.ts 必须随二进制内嵌，且导出 5 个市场工具。
+func TestEmbeddedWbMarket(t *testing.T) {
+	data, err := FS.ReadFile("extensions/wb_market.ts")
+	if err != nil {
+		t.Fatalf("wb_market.ts 未内嵌: %v", err)
+	}
+	src := string(data)
+	for _, want := range []string{
+		"tool_wb_skill_search", "tool_wb_skill_show", "tool_wb_skill_install",
+		"tool_wb_expert_list", "tool_wb_expert_install",
+		"api.skillhub.cn", "expert-marketplace",
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("wb_market.ts 缺少 %q", want)
+		}
 	}
 }
