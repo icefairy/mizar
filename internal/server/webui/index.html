@@ -210,6 +210,17 @@
       </label>
 
       <label class="field">
+        <span>工作空间占用</span>
+        <small id="wsUsageLine" class="hint">统计中…</small>
+        <div class="row" style="margin-top:6px">
+          <input id="wsCleanDays" type="number" min="1" step="1" value="30" style="max-width:90px" title="清理「最后活跃」早于这么多天的会话目录">
+          <button id="wsCleanScan" class="ghost" type="button">扫描可清理</button>
+          <button id="wsCleanDo" class="ghost" type="button" disabled>确认清理</button>
+        </div>
+        <small id="wsCleanHint" class="hint">删除「最后活跃早于 N 天」的会话工作空间目录（其中的上传文件/图片会一并删除，不可恢复；会话文字历史不受影响）。先点「扫描可清理」预览清单。</small>
+      </label>
+
+      <label class="field">
         <span>系统提示词</span>
         <textarea id="setSystem" rows="3" placeholder="留空使用默认"></textarea>
       </label>

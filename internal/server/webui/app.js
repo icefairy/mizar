@@ -2114,10 +2114,94 @@
         ? "当前生效：" + j.root + "（默认）"
         : "当前生效：" + j.root;
     }).catch(() => {});
+    resetCleanState();
+    loadWsUsage();
     settingsModal.classList.remove("hidden");
   }
   const wsRootDefaultBtn = $("wsRootDefault");
   if (wsRootDefaultBtn) wsRootDefaultBtn.addEventListener("click", () => { setWorkspaceRoot.value = ""; });
+
+  // ---------- 工作空间占用统计与清理 ----------
+  // 「扫描」走 dry_run 只列清单；「确认清理」才真删（不可恢复），两步走避免误操作。
+  const wsUsageLine = $("wsUsageLine"), wsCleanDays = $("wsCleanDays"),
+    wsCleanScanBtn = $("wsCleanScan"), wsCleanDoBtn = $("wsCleanDo"), wsCleanHint = $("wsCleanHint");
+  let wsCleanCandidates = [];   // 最近一次扫描出的可清理目录
+  let wsCleanDaysUsed = 0;
+
+  function fmtBytes(n) {
+    if (!n) return "0 B";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  }
+  function loadWsUsage() {
+    if (!wsUsageLine) return;
+    api("/web/api/workspace/usage").then((j) => {
+      if (!j || !j.ok) { wsUsageLine.textContent = "统计失败"; return; }
+      const live = (j.dirs || []).filter((d) => d.conv_live).length;
+      const orphan = (j.dirs || []).length - live;
+      let s = "共 " + fmtBytes(j.total_bytes) + " / " + (j.dir_count || 0) + " 个会话目录（" +
+        (j.file_count || 0) + " 个文件）";
+      if (orphan > 0) s += "，其中 " + orphan + " 个目录的会话已删除";
+      wsUsageLine.textContent = s;
+    }).catch(() => { wsUsageLine.textContent = "统计失败"; });
+  }
+  function resetCleanState() {
+    wsCleanCandidates = [];
+    wsCleanDaysUsed = 0;
+    if (wsCleanDoBtn) wsCleanDoBtn.disabled = true;
+  }
+  if (wsCleanDays) wsCleanDays.addEventListener("input", resetCleanState);
+  if (wsCleanScanBtn) wsCleanScanBtn.addEventListener("click", async () => {
+    const days = Math.max(1, parseInt(wsCleanDays.value, 10) || 30);
+    wsCleanHint.textContent = "扫描中…";
+    resetCleanState();
+    try {
+      const j = await api("/web/api/workspace/cleanup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days, dry_run: true }),
+      });
+      const rm = (j && j.removed) || [];
+      const skipped = (j && j.skipped) || [];
+      wsCleanCandidates = rm;
+      wsCleanDaysUsed = days;
+      if (!rm.length) {
+        wsCleanHint.textContent = "没有「最后活跃早于 " + days + " 天」的目录，无需清理。" +
+          (skipped.length ? "（跳过 " + skipped.length + " 个：" + skipped.map((x) => x.reason).join("/") + "）" : "");
+        return;
+      }
+      const lines = rm.slice(0, 20).map((d) =>
+        (d.conv_live ? "" : "[会话已删] ") + d.conv_id.slice(0, 12) + "… " + fmtBytes(d.bytes) + " / " + d.age_days + " 天前");
+      if (rm.length > 20) lines.push("…另有 " + (rm.length - 20) + " 个");
+      wsCleanHint.textContent = "将删除 " + rm.length + " 个目录，合计 " + fmtBytes(j.freed_bytes) + "：\n" +
+        lines.join("\n") + "\n⚠ 不可恢复。确认无误请点「确认清理」。";
+      wsCleanDoBtn.disabled = false;
+    } catch (e) {
+      wsCleanHint.textContent = "扫描失败：" + e.message;
+    }
+  });
+  if (wsCleanDoBtn) wsCleanDoBtn.addEventListener("click", async () => {
+    if (!wsCleanCandidates.length) return;
+    const n = wsCleanCandidates.length;
+    const total = wsCleanCandidates.reduce((a, d) => a + (d.bytes || 0), 0);
+    if (!confirm("确定删除 " + n + " 个目录（" + fmtBytes(total) + "）？\n其中的上传文件与图片会一并删除，不可恢复。")) return;
+    wsCleanHint.textContent = "清理中…";
+    try {
+      const j = await api("/web/api/workspace/cleanup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days: wsCleanDaysUsed, dry_run: false }),
+      });
+      const ok = (j && j.removed) || [];
+      const skipped = (j && j.skipped) || [];
+      wsCleanHint.textContent = "✓ 已清理 " + ok.length + " 个目录，释放 " + fmtBytes((j && j.freed_bytes) || 0) +
+        (skipped.length ? "；跳过 " + skipped.length + " 个（" + skipped.map((x) => x.reason).join("/") + "）" : "");
+      resetCleanState();
+      loadWsUsage();
+    } catch (e) {
+      wsCleanHint.textContent = "清理失败：" + e.message;
+    }
+  });
   settingsBtn.addEventListener("click", openSettings);
   settingsClose.addEventListener("click", () => settingsModal.classList.add("hidden"));
   settingsModal.addEventListener("click", (e) => { if (e.target === settingsModal) settingsModal.classList.add("hidden"); });

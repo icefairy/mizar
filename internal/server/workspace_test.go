@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"mizar/internal/agent"
 	"mizar/internal/session"
@@ -402,5 +404,175 @@ func TestExpandFileRefs(t *testing.T) {
 		if got := expandFileRefs(in); got != want {
 			t.Fatalf("expandFileRefs(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// 工作空间占用统计：应报出总大小、每个会话目录的占用与活跃天数，
+// 并标出「会话已删除」的孤儿目录（这正是磁盘长期占用的主要来源）。
+func TestWorkspaceUsageStats(t *testing.T) {
+	srv, root := newWorkspaceTestServer(t)
+	live := srv.web.store.create("agent")
+	// 一个有会话的目录，放两个文件
+	liveDir := filepath.Join(root, live.ID)
+	os.MkdirAll(liveDir, 0o755)
+	os.WriteFile(filepath.Join(liveDir, "a.png"), make([]byte, 1000), 0o644)
+	os.WriteFile(filepath.Join(liveDir, "b.md"), make([]byte, 500), 0o644)
+	// 一个孤儿目录（会话已不存在）
+	orphan := "c20200101000000000000"
+	orphanDir := filepath.Join(root, orphan)
+	os.MkdirAll(orphanDir, 0o755)
+	os.WriteFile(filepath.Join(orphanDir, "old.jpg"), make([]byte, 2000), 0o644)
+	// 非会话目录（用户手工放的杂物）不参与统计
+	os.MkdirAll(filepath.Join(root, "misc-not-a-conv"), 0o755)
+
+	rec := httptest.NewRecorder()
+	srv.handleWorkspaceUsage(rec, httptest.NewRequest(http.MethodGet, "/web/api/workspace/usage", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		OK         bool  `json:"ok"`
+		TotalBytes int64 `json:"total_bytes"`
+		DirCount   int   `json:"dir_count"`
+		FileCount  int   `json:"file_count"`
+		Dirs       []struct {
+			ConvID   string `json:"conv_id"`
+			Bytes    int64  `json:"bytes"`
+			Files    int    `json:"files"`
+			ConvLive bool   `json:"conv_live"`
+		} `json:"dirs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if !out.OK || out.TotalBytes != 3500 || out.DirCount != 2 || out.FileCount != 3 {
+		t.Fatalf("统计不对: %+v", out)
+	}
+	// 按占用降序：孤儿 2000 > 活跃 1500
+	if out.Dirs[0].ConvID != orphan || out.Dirs[0].ConvLive {
+		t.Fatalf("孤儿目录应排首位且 conv_live=false: %+v", out.Dirs[0])
+	}
+	if out.Dirs[1].ConvID != live.ID || !out.Dirs[1].ConvLive {
+		t.Fatalf("活跃会话应 conv_live=true: %+v", out.Dirs[1])
+	}
+}
+
+// 清理：dry_run 只列不删；真删只删超过 N 天的目录，且不碰活跃目录与非会话目录。
+func TestWorkspaceCleanupDryRunAndDelete(t *testing.T) {
+	srv, root := newWorkspaceTestServer(t)
+
+	// 老旧目录（mtime 改成 60 天前）
+	oldConv := srv.web.store.create("agent")
+	oldDir := filepath.Join(root, oldConv.ID)
+	os.MkdirAll(oldDir, 0o755)
+	os.WriteFile(filepath.Join(oldDir, "x.png"), make([]byte, 100), 0o644)
+	past := time.Now().AddDate(0, 0, -60)
+	os.Chtimes(filepath.Join(oldDir, "x.png"), past, past)
+
+	// 新目录（保持 now）
+	newConv := srv.web.store.create("agent")
+	newDir := filepath.Join(root, newConv.ID)
+	os.MkdirAll(newDir, 0o755)
+	os.WriteFile(filepath.Join(newDir, "y.png"), make([]byte, 100), 0o644)
+
+	cleanup := func(days int, dry bool) map[string]any {
+		body := fmt.Sprintf(`{"days":%d,"dry_run":%t}`, days, dry)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/web/api/workspace/cleanup", strings.NewReader(body))
+		srv.handleWorkspaceCleanup(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("json: %v", err)
+		}
+		return out
+	}
+
+	// dry_run：只报告，不删
+	out := cleanup(30, true)
+	removed, _ := out["removed"].([]any)
+	if len(removed) != 1 {
+		t.Fatalf("dry_run 应只列出 1 个老旧目录: %+v", out)
+	}
+	if _, err := os.Stat(oldDir); err != nil {
+		t.Fatalf("dry_run 不应真删: %v", err)
+	}
+	if _, err := os.Stat(newDir); err != nil {
+		t.Fatalf("新目录不应被删: %v", err)
+	}
+
+	// 真删
+	out = cleanup(30, false)
+	removed, _ = out["removed"].([]any)
+	if len(removed) != 1 {
+		t.Fatalf("应清理 1 个: %+v", out)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("老旧目录应已删除: %v", err)
+	}
+	if _, err := os.Stat(newDir); err != nil {
+		t.Fatalf("新目录不应被删: %v", err)
+	}
+	// 工作空间根目录本身不能被删
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("root 不应被删: %v", err)
+	}
+}
+
+// 清理绝不能碰用户手工放在工作空间根目录里的非会话目录（如 photos/），
+// 即使它很旧。这是「宁可漏清，不可误删」的底线。
+func TestWorkspaceCleanupNeverTouchesUserDirs(t *testing.T) {
+	srv, root := newWorkspaceTestServer(t)
+	userDir := filepath.Join(root, "photos")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(userDir, "cat.jpg")
+	os.WriteFile(f, make([]byte, 4096), 0o644)
+	past := time.Now().AddDate(0, 0, -365)
+	os.Chtimes(f, past, past)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/web/api/workspace/cleanup", strings.NewReader(`{"days":1,"dry_run":false}`))
+	srv.handleWorkspaceCleanup(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(f); err != nil {
+		t.Fatalf("用户目录被误删: %v", err)
+	}
+}
+
+// days 参数缺失/非法时按 30 天处理，不 panic、不误删新目录。
+func TestWorkspaceCleanupDefaultsDays(t *testing.T) {
+	srv, root := newWorkspaceTestServer(t)
+	conv := srv.web.store.create("agent")
+	dir := filepath.Join(root, conv.ID)
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "z.png"), make([]byte, 10), 0o644)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/web/api/workspace/cleanup", strings.NewReader(`{"dry_run":true}`))
+	srv.handleWorkspaceCleanup(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Days    int `json:"days"`
+		Removed []struct {
+			ConvID string `json:"conv_id"`
+		} `json:"removed"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.Days != 30 {
+		t.Fatalf("days 应默认 30，实际 %d", out.Days)
+	}
+	if len(out.Removed) != 0 {
+		t.Fatalf("新目录不该被列出: %+v", out.Removed)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("新目录应保留: %v", err)
 	}
 }

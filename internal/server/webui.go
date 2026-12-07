@@ -301,6 +301,9 @@ func (s *Server) webRoutes() {
 	s.mux.HandleFunc("/web/api/workspace/upload", s.webAuth(s.handleWorkspaceUpload))
 	s.mux.HandleFunc("/web/api/workspace/download", s.webAuth(s.handleWorkspaceDownload))
 	s.mux.HandleFunc("/web/api/workspace/file", s.webAuth(s.handleWorkspaceDelete))
+	// 占用统计 + 按天清理（清理不可恢复，前端先用 dry_run 预览让用户确认）
+	s.mux.HandleFunc("/web/api/workspace/usage", s.webAuth(s.handleWorkspaceUsage))
+	s.mux.HandleFunc("/web/api/workspace/cleanup", s.webAuth(s.handleWorkspaceCleanup))
 	s.mux.HandleFunc("/web/api/models", s.webAuth(s.handleModelsList))
 	// 供应商收藏夹（多 provider 管理）
 	s.mux.HandleFunc("/web/api/providers", s.webAuth(s.handleWebProviders))
