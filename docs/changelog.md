@@ -1,3 +1,10 @@
+## [v0.8.15] — 2026-12-07 MCP 授权带出地址 + open_url + 任务书定时任务 + browser_use/pc_use
+
+> 本版汇总自 v0.8.14 以来的全部改动：MCP 授权场景带出授权地址并新增 `open_url`、
+> 默认模型更名 `deepseek-flash`、任务书 + 系统级定时任务、自定义 User-Agent 全路径覆盖、
+> 内置浏览器驱动 `browser_use`、Windows 桌面自动化 `pc_use`、TUI 拖选复制走 tcell 剪贴板、
+> Web 静态资源 ETag、思考参数按 ThinkingStyle 分离等。
+
 ## [未发布] — 2026-12-04 MCP 授权场景不再乱撞：错误带出授权地址 + 新增 open_url 工具
 
 ### ✨ 新增

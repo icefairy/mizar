@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.9</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.15</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -159,6 +159,14 @@
     <section id="news">
       <h2>最新动态</h2>
       <div class="grid cols-2">
+        <div class="card">
+          <h3>v0.8.15 · MCP 授权带出地址 + open_url + 任务书定时任务 + browser_use / pc_use</h3>
+          <p><strong>MCP 授权不再乱撞</strong>：stdio server 的 stderr 保留尾部（8KB 环形缓冲），HTTP 401/403 返回带 <code>WWW-Authenticate</code> 的 <code>AuthError</code>，授权提示与 URL 会随 <code>mcp_call</code> 错误一并透出；子进程退出即刻唤醒等待中的调用。新增 <code>open_url</code> 内置工具把授权地址一步交给用户（Linux <code>xdg-open</code> / macOS <code>open</code> / Windows <code>rundll32</code>，仅放行 http/https）。</p>
+          <p><strong>任务书 + 系统级定时任务</strong>：<code>~/.mizar/taskbooks/*.md</code> 写 <code>schedule/workdir/model</code> 与正文任务；注册后写入操作系统调度器（Linux 用户 crontab 标记块隔离 / Windows <code>schtasks</code>），到点由系统拉起 <code>mizar -taskbook</code>，运行记录落 <code>~/.mizar/taskruns/</code>。</p>
+          <p><strong>内置浏览器驱动 <code>browser_use</code></strong>：零依赖 CDP 驱动真实浏览器（打开/点击/填表/读正文/执行 JS/截图/多标签），随分发解压即用。<strong>Windows 桌面自动化 <code>pc_use</code></strong>：枚举窗口/控件、OCR、合成点击与输入。</p>
+          <p><strong>其它</strong>：默认模型更名 <code>deepseek-flash</code>；自定义 User-Agent 覆盖模型探测/MCP/插件全路径；TUI 拖选复制改走 tcell <code>SetClipboard</code>（SSH 下不再谎报成功）；Web 静态资源加 ETag 与 Cache-Control；思考参数按 ThinkingStyle 分离，默认只发标准 <code>reasoning_effort</code>。</p>
+          <p style="color:var(--muted);font-size:13px">完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
+        </div>
         <div class="card">
           <h3>v0.8.9 · 学习闭环三件套（对齐 Hermes）</h3>
           <p><strong>技能图谱 + 反思（<code>/learn</code>）</strong>：技能/记忆为节点、<code>related_skills</code> 与词法重叠为边，输出密度统计（孤立占比/分类分布）；<code>/learn reflect</code> 纯启发式给出四类可执行洞察（孤岛技能/高频工具该沉淀/记忆脱节/技能从未使用）。技能 frontmatter 新增 <code>related_skills</code> / <code>created_by</code>。</p>

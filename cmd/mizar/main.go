@@ -54,7 +54,7 @@ import (
 	"mizar/internal/win32"
 )
 
-var version = "v0.8.14"
+var version = "v0.8.15"
 
 // 进程内工具调用计数（供 /learn reflect 的「高频工具」洞察；不持久化）。
 var (
