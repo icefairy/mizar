@@ -264,9 +264,10 @@ function resolveTarget(tok: string): string {
 }
 
 /**
- * /market —— 云技能市场（搜索 / 详情 / 安装）。
- * 参数: [关键词] | hot | show <编号|slug> | install <编号|slug> [目录名]
- * @timeout 90s
+ * /market —— 云技能市场（搜索 / 详情 / 安装，支持一次装多个）。
+ * 参数: [关键词] | hot | show <编号|slug> | install <目标...> [--dir 目录名]
+ * 多目标写法: install 1 2 3 或 install 1,2,3
+ * @timeout 300s
  * @ack 正在访问技能市场…
  */
 export function command_market(args: string): string {
@@ -277,9 +278,11 @@ export function command_market(args: string): string {
       "  /market <关键词>              搜索技能（结果带编号）",
       "  /market hot                   按下载量列热门",
       "  /market show <编号|slug>      查看详情",
-      "  /market install <编号> [目录]  安装到 ~/.mizar/skills/（装完即被技能系统发现）",
+      "  /market install <目标...>      安装到 ~/.mizar/skills/（装完即被技能系统发现）",
+      "        目标可多个：/market install 1 2 3  或  /market install 1,2,3",
+      "        自定义目录名（仅单个）：/market install 1 --dir my-skill",
       "",
-      "例：/market ppt  →  /market install 1",
+      "例：/market ppt  →  /market install 1 2",
     ].join("\n");
   }
   const parts = raw.split(/\s+/);
@@ -298,11 +301,50 @@ export function command_market(args: string): string {
   }
 
   if (sub === "install") {
-    const slug = resolveTarget(parts[1] || "");
-    if (!slug) return "请给编号或 slug，例如 /market install 1";
-    const p: any = { slug: slug };
-    if (parts[2]) p.dir = parts[2].replace(/[^A-Za-z0-9_\-]/g, "");
-    return tool_market_skill_install(JSON.stringify(p));
+    // 目标可多个：install 1 2 3 ｜ install 1,2,3
+    // 目录名用 --dir <名>（仅单目标时有效；兼容旧写法 install 1 <目录名>）
+    let toks: string[] = [];
+    for (let i = 1; i < parts.length; i++) {
+      const seg = parts[i].split(",");
+      for (let j = 0; j < seg.length; j++) {
+        const t = seg[j].trim();
+        if (t) toks.push(t);
+      }
+    }
+    let dir = "";
+    const cleaned: string[] = [];
+    for (let i = 0; i < toks.length; i++) {
+      if (toks[i] === "--dir" && i + 1 < toks.length) { dir = toks[i + 1]; i++; continue; }
+      if (toks[i].indexOf("--dir=") === 0) { dir = toks[i].slice(6); continue; }
+      cleaned.push(toks[i]);
+    }
+    // 旧写法兼容：install 1 myname —— 首项是纯编号编号且共两项时，第二项当目录名
+    if (!dir && cleaned.length === 2 && /^\d+$/.test(cleaned[0])) {
+      const secondIsRef = resolveTarget(cleaned[1]) !== "";
+      if (!secondIsRef) { dir = cleaned[1]; cleaned.length = 1; }
+    }
+    if (!cleaned.length) return "请给编号或 slug，例如 /market install 1 或 /market install 1 2 3";
+    if (dir && cleaned.length > 1) return "--dir 只适用于单个目标；多个目标请分两批安装";
+
+    const out: string[] = [];
+    let ok = 0;
+    const failed: string[] = [];
+    for (let i = 0; i < cleaned.length; i++) {
+      const tok = cleaned[i];
+      const slug = resolveTarget(tok);
+      if (!slug) { failed.push(tok + "（未找到对应技能，先搜索一次）"); continue; }
+      const p: any = { slug: slug };
+      if (dir) p.dir = dir.replace(/[^A-Za-z0-9_\-]/g, "");
+      const r = tool_market_skill_install(JSON.stringify(p));
+      if (r.indexOf("已安装技能") === 0) ok++; else failed.push(tok + " → " + r);
+      out.push("[" + (i + 1) + "/" + cleaned.length + "] " + r);
+    }
+    if (cleaned.length > 1) {
+      const head = ["批量安装完成：成功 " + ok + " 个，失败 " + failed.length + " 个"];
+      if (failed.length) head.push("失败明细：\n  " + failed.join("\n  "));
+      return head.join("\n") + "\n\n" + out.join("\n\n");
+    }
+    return out.join("\n");
   }
 
   // 其余一律当关键词搜索

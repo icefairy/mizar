@@ -177,8 +177,9 @@ func TestSkillMarketCommandMeta(t *testing.T) {
 	if !ok {
 		t.Fatal("/market 未注册")
 	}
-	if cmd.Timeout != 90*time.Second {
-		t.Fatalf("Timeout 应为 90s，实际 %v", cmd.Timeout)
+	// 批量安装可能装十几个技能，超时须足够宽（当前声明 300s）
+	if cmd.Timeout != 300*time.Second {
+		t.Fatalf("Timeout 应为 300s，实际 %v", cmd.Timeout)
 	}
 	if !strings.Contains(cmd.Ack, "技能市场") {
 		t.Fatalf("Ack 未解析: %q", cmd.Ack)
@@ -186,5 +187,150 @@ func TestSkillMarketCommandMeta(t *testing.T) {
 	// 插件命令默认超时应为 60s（不是 TUI 的 5s），否则网络型命令必超时
 	if defaultPluginCmdTimeout != 60*time.Second {
 		t.Fatalf("默认超时应为 60s，实际 %v", defaultPluginCmdTimeout)
+	}
+}
+
+// /market install 支持一次装多个（编号可空格或逗号分隔），任一个失败不影响其他。
+func TestSkillMarketInstallMultiple(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/search"):
+			w.Write([]byte(`{"results":[
+				{"slug":"skill-a","displayName":"技能A","downloads":10,"description":"a"},
+				{"slug":"skill-b","displayName":"技能B","downloads":9,"description":"b"},
+				{"slug":"skill-c","displayName":"技能C","downloads":8,"description":"c"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/files"):
+			w.Write([]byte(`{"files":[{"path":"SKILL.md"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/file"):
+			w.Write([]byte("# body"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	home := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "assets", "extensions", "skill_market.ts"))
+	if err != nil {
+		t.Skipf("skill_market.ts 不存在: %v", err)
+	}
+	patched := strings.ReplaceAll(string(src), `"https://api.skillhub.cn"`, `"`+srv.URL+`"`)
+	os.WriteFile(filepath.Join(dir, "skill_market.ts"), []byte(patched), 0o644)
+
+	host := hostWithHTTP(t, home)
+	host.HTTPRequest = func(method, url, body, headersJSON string) (string, error) {
+		req, _ := http.NewRequest(method, url, strings.NewReader(body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		buf := make([]byte, 0, 4096)
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := resp.Body.Read(tmp)
+			buf = append(buf, tmp[:n]...)
+			if rerr != nil {
+				break
+			}
+		}
+		return string(buf), nil
+	}
+	m := NewManager(dir, host)
+	if _, failed := m.LoadAll(); len(failed) > 0 {
+		t.Fatalf("load failed: %v", failed)
+	}
+	cmd, _ := m.GetCommand("market")
+	if out, err := cmd.Run("测试"); err != nil {
+		t.Fatalf("搜索失败: %v", err)
+	} else if !strings.Contains(out, "[3] 技能C") {
+		t.Fatalf("搜索结果条目不全:\n%s", out)
+	}
+
+	// 空格分隔多个
+	out, err := cmd.Run("install 1 3")
+	if err != nil {
+		t.Fatalf("批量安装失败: %v", err)
+	}
+	if !strings.Contains(out, "成功 2 个") {
+		t.Fatalf("批量安装统计不对:\n%s", out)
+	}
+	for _, name := range []string{"skill-a", "skill-c"} {
+		if _, err := os.Stat(filepath.Join(home, ".mizar", "skills", name, "SKILL.md")); err != nil {
+			t.Fatalf("%s 未落地: %v", name, err)
+		}
+	}
+	// 逗号分隔单个
+	if _, err := cmd.Run("install 2"); err != nil {
+		t.Fatalf("安装失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".mizar", "skills", "skill-b", "SKILL.md")); err != nil {
+		t.Fatalf("skill-b 未落地: %v", err)
+	}
+}
+
+// 逗号分隔与 --dir / 旧式目录名 的解析
+func TestSkillMarketInstallArgForms(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/search"):
+			w.Write([]byte(`{"results":[{"slug":"s-a","displayName":"A"},{"slug":"s-b","displayName":"B"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/files"):
+			w.Write([]byte(`{"files":[{"path":"SKILL.md"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/file"):
+			w.Write([]byte("# body"))
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	home := t.TempDir()
+	src, _ := os.ReadFile(filepath.Join("..", "assets", "extensions", "skill_market.ts"))
+	patched := strings.ReplaceAll(string(src), `"https://api.skillhub.cn"`, `"`+srv.URL+`"`)
+	os.WriteFile(filepath.Join(dir, "skill_market.ts"), []byte(patched), 0o644)
+
+	host := hostWithHTTP(t, home)
+	host.HTTPRequest = func(method, url, body, headersJSON string) (string, error) {
+		req, _ := http.NewRequest(method, url, strings.NewReader(body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		buf := make([]byte, 0, 4096)
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := resp.Body.Read(tmp)
+			buf = append(buf, tmp[:n]...)
+			if rerr != nil {
+				break
+			}
+		}
+		return string(buf), nil
+	}
+	m := NewManager(dir, host)
+	if _, failed := m.LoadAll(); len(failed) > 0 {
+		t.Fatalf("load failed: %v", failed)
+	}
+	cmd, _ := m.GetCommand("market")
+	cmd.Run("x") // 建立编号缓存
+
+	// 逗号分隔批量
+	if out, _ := cmd.Run("install 1,2"); !strings.Contains(out, "成功 2 个") {
+		t.Fatalf("逗号批量失败:\n%s", out)
+	}
+	// --dir 自定义目录（先删掉 s-a 以便重装）
+	os.RemoveAll(filepath.Join(home, ".mizar", "skills", "s-a"))
+	out, _ := cmd.Run("install 1 --dir my-custom")
+	if !strings.Contains(out, "my-custom") {
+		t.Fatalf("--dir 未生效:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".mizar", "skills", "my-custom", "SKILL.md")); err != nil {
+		t.Fatalf("my-custom 未落地: %v", err)
+	}
+	// --dir 配多目标应被拒绝
+	if out, _ := cmd.Run("install 1 2 --dir xx"); !strings.Contains(out, "--dir 只适用于单个目标") {
+		t.Fatalf("多目标 + --dir 应报错:\n%s", out)
 	}
 }

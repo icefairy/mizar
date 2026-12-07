@@ -26,7 +26,8 @@
   - 家目录用 `env("MIZAR_HOME") || env("HOME")`，不硬编码 `/root`；slug 与文件路径均做 `..`/绝对路径校验。
   - 工具命名不带厂商前缀；付费技能（`channelPricing`）文件可读但仅限自用，商用需查 `securityReports` / `sourceUrl` 许可。
   - **TUI 斜杠命令 `/market`**（给人用的交互路径，不必让模型代劳）：
-    `/market <关键词>` 搜到带编号的清单 → `/market install <编号>` 直接装；另有 `/market hot`（按下载量列热门）、`/market show <编号|slug>`（看详情）、`/market install <编号> [目录名]`。编号→slug 的映射缓存在 `~/.mizar/skill-market/last-search.json`，跨命令可用。
+    `/market <关键词>` 搜到带编号的清单 → `/market install <编号>` 直接装；另有 `/market hot`（按下载量列热门）、`/market show <编号|slug>`（看详情）。编号→slug 的映射缓存在 `~/.mizar/skill-market/last-search.json`，跨命令可用。
+  - **`/market install` 支持一次装多个**：`/market install 1 2 3` 或 `/market install 1,2,3`，逐个安装并汇总「成功 N 个 / 失败明细」，单个失败不影响其余。自定义目录名改用 `--dir <名>`（仅单目标；旧写法 `install 1 目录名` 仍兼容）。命令超时相应放宽到 300s。
     （TUI 现有 ↑↓ 选择器是 `/model` 专用、硬编码在 `modelPicker`，插件侧弹不出；编号方式零侵入且交互成本只多敲一个数字，后续如需要再在 TUI 侧通用化 picker。）
   - **插件命令的执行超时与即时提示可声明**：此前插件命令一律沿用 TUI 的 5s 默认超时，网络型命令（技能市场搜索实测 5.5–6s）必然被判定超时且毫无反馈。现在 `plugins.Command` 带 `Timeout`/`Ack` 字段，插件可在命令函数注释里用 `@timeout 90s`、`@ack 正在访问技能市场…` 声明；未声明时默认 **60s**（`defaultPluginCmdTimeout`），不再是 5s。三个命令注册点（启动、`/plugins` 启停、热重载）统一走 `pluginAgentCommands(pm)` 转换，不再各自手抄字段。
 
