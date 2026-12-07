@@ -5,15 +5,19 @@
 > 内置浏览器驱动 `browser_use`、Windows 桌面自动化 `pc_use`、TUI 拖选复制走 tcell 剪贴板、
 > Web 静态资源 ETag、思考参数按 ThinkingStyle 分离等。
 
-## [未发布] — 2026-12-07 内置 WorkBuddy 市场插件 wb_market
+## [未发布] — 2026-12-07 内置 SkillHub 技能市场插件 wb_market
 
 ### ✨ 新增
 
-- **内置插件 `wb_market.ts`**：把 WorkBuddy 市场的两个免鉴权数据源接进 mizar，随二进制发布（`go:embed` 自动释放到 `~/.mizar/extensions`，只补缺不覆盖）。
-  - 技能市场（SkillHub / `api.skillhub.cn`）：`wb_skill_search` 搜索或按下载量列热门、`wb_skill_show` 看版本/安全报告/文件清单/定价、`wb_skill_install` 整包安装到 `~/.mizar/skills/<name>/`（含 assets、references 子目录，装完即被技能系统发现）。
-  - 专家市场（COS 静态 JSON，429 个专家）：`wb_expert_list` 搜索/筛选（清单缓存 24h，`refresh` 强制刷新）、`wb_expert_install` 下载 persona prompt + 该专家 Skills + 头像，落地为 `~/.mizar/skills/expert-<id>/SKILL.md`。
-  - 网络统一走宿主 `http_request`（Go 原生 HTTP，自动跟随 302、无 fork 开销，实测单包秒级）；仅二进制文件（png/jpg/zip/pdf…）回退 `curl` 直落盘避免字符串通道损坏。
-  - 家目录用 `env("MIZAR_HOME") || env("HOME")`，不硬编码 `/root`。
+- **内置插件 `wb_market.ts`**：把 [SkillHub](https://api.skillhub.cn)（腾讯云技能市场，公开免鉴权）接进 mizar，随二进制发布（`go:embed` 自动释放到 `~/.mizar/extensions`，只补缺不覆盖）。
+  - `wb_skill_search {q?, category?, page?, pageSize?}` —— 关键词搜索；空 `q` 时按下载量列热门。
+  - `wb_skill_show {slug}` —— 版本、下载/安装量、分类、安全报告、文件清单、付费定价。
+  - `wb_skill_install {slug, dir?, force?}` —— 拉文件清单整包安装到 `~/.mizar/skills/<name>/`（含 `assets/`、`references/` 子目录），技能系统自动发现，装完即用。
+  - 网络统一走宿主 `http_request`（Go 原生 HTTP，自动跟随 302 → COS、无 fork 开销，实测单包秒级）；仅二进制文件（png/jpg/zip/pdf…）回退 `curl` 直落盘，避免字符串通道损坏字节。
+  - 家目录用 `env("MIZAR_HOME") || env("HOME")`，不硬编码 `/root`；slug 与文件路径均做 `..`/绝对路径校验。
+  - 付费技能（`channelPricing`）文件可读但仅限自用，商用需查 `securityReports` / `sourceUrl` 许可。
+
+> WorkBuddy 的**专家市场**经核实并非公开接口（走客户端 CDN，网页端无入口、无文档、无授权说明），按合规要求**不接入**。
 
 ## [未发布] — 2026-12-04 MCP 授权场景不再乱撞：错误带出授权地址 + 新增 open_url 工具
 

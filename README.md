@@ -399,7 +399,7 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 | `db.ts` | `db_query` 等 | PostgreSQL / MySQL / SQLite 增删改、查看表结构 |
 | `image_vision.ts` | `image_describe` | 多模态图片识别 |
 | `memory.ts` / `memory_hmem.ts` | `mem_*` | 长期记忆（见下节，二选一） |
-| `wb_market.ts` | `wb_skill_*` / `wb_expert_*` | WorkBuddy 市场接入：搜/看/装云技能（SkillHub，免鉴权）与专题专家（429 个，persona+skills），落地到 `~/.mizar/skills/` |
+| `wb_market.ts` | `wb_skill_*` | SkillHub 云技能市场（免鉴权）：搜索 / 看详情 / 整包安装到 `~/.mizar/skills/` |
 
 - **内置资产自动释放**：以上插件与技能（交接 / 记忆 / 数据库 / 浏览器）用 `go:embed` 内嵌，**首次运行自动释放**到 `~/.mizar`，**只补缺不覆盖**（保护用户修改），`--no-assets` 可关闭。
 

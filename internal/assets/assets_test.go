@@ -42,7 +42,8 @@ func TestReleaseNoOverwrite(t *testing.T) {
 	}
 }
 
-// wb_market.ts 必须随二进制内嵌，且导出 5 个市场工具。
+// wb_market.ts 必须随二进制内嵌，且只导出 SkillHub 技能市场的 3 个工具。
+// 专家市场（WorkBuddy 内网/客户端 CDN）非公开，按用户要求不接。
 func TestEmbeddedWbMarket(t *testing.T) {
 	data, err := FS.ReadFile("extensions/wb_market.ts")
 	if err != nil {
@@ -51,11 +52,16 @@ func TestEmbeddedWbMarket(t *testing.T) {
 	src := string(data)
 	for _, want := range []string{
 		"tool_wb_skill_search", "tool_wb_skill_show", "tool_wb_skill_install",
-		"tool_wb_expert_list", "tool_wb_expert_install",
-		"api.skillhub.cn", "expert-marketplace",
+		"api.skillhub.cn",
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("wb_market.ts 缺少 %q", want)
+		}
+	}
+	// 不应再包含专家市场相关代码/域名
+	for _, unwanted := range []string{"wb_expert", "expert-marketplace", "expert_center"} {
+		if strings.Contains(src, unwanted) {
+			t.Fatalf("wb_market.ts 不应包含 %q（专家市场已移除）", unwanted)
 		}
 	}
 }

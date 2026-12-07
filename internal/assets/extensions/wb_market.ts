@@ -1,24 +1,22 @@
-// wb_market.ts — WorkBuddy 市场接入（专家市场 + SkillHub 技能市场）
+// wb_market.ts — SkillHub 云技能市场接入（搜索 / 详情 / 安装）
 //
-// 数据源（均免鉴权，实测 200）：
-//   专家：https://acc-1258344699.cos.accelerate.myqcloud.com/workbuddy/expert-marketplace/
-//   技能：https://api.skillhub.cn （镜像 https://lightmake.site）
+// 数据源：https://api.skillhub.cn（腾讯 SkillHub，免鉴权）
+//   搜索   GET /api/v1/search?q=&limit=
+//   热门   GET /api/skills?page=&pageSize=&sortBy=downloads&order=desc
+//   详情   GET /api/v1/skills/<slug>
+//   清单   GET /api/v1/skills/<slug>/files
+//   单文件 GET /api/v1/skills/<slug>/file?path=SKILL.md  （302 跳 COS，http_request 自动跟随）
 //
-// 落地目录：
-//   技能 → ~/.mizar/skills/<name>/              （mizar 自动发现，即装即用）
-//   专家 → ~/.mizar/skills/expert-<id>/SKILL.md （persona + 该专家 Skills + 头像）
-//   缓存 → ~/.mizar/wb-market/expert_center.json（24h TTL，refresh:true 强制刷新）
+// 落地：~/.mizar/skills/<name>/ ，mizar 技能目录自动发现，装完即用。
 //
-// 网络统一走宿主 http_request（Go 原生 HTTP，自动跟随 302，无 fork 开销）；
+// 网络统一走宿主 http_request（Go 原生 HTTP，自动跟随 302、无 fork 开销）；
 // 仅二进制文件（png/jpg/zip/pdf...）回退 curl，避免字符串通道损坏字节。
 
 declare const shell_exec: (cmd: string) => string;
-declare const fs_read: (path: string) => string;
 declare const fs_write: (path: string, content: string) => void;
 declare const http_request: (method: string, url: string, body: string, headersJSON: string) => string;
 declare const env: (name: string) => string;
 
-const COS = "https://acc-1258344699.cos.accelerate.myqcloud.com/workbuddy/expert-marketplace";
 const SKILLHUB = "https://api.skillhub.cn";
 
 /** 家目录：优先 MIZAR_HOME/HOME，不硬编码 /root */
@@ -27,11 +25,7 @@ function homeDir(): string {
   try { h = env("MIZAR_HOME") || env("HOME") || ""; } catch (e) { h = ""; }
   return h || "/root";
 }
-const MIZAR_DIR = homeDir().replace(/\/+$/, "") + "/.mizar";
-const SKILLS_DIR = MIZAR_DIR + "/skills";
-const CACHE_DIR = MIZAR_DIR + "/wb-market";
-const EXPERT_CACHE = CACHE_DIR + "/expert_center.json";
-const CACHE_TTL_SEC = 24 * 3600;
+const SKILLS_DIR = homeDir().replace(/\/+$/, "") + "/.mizar/skills";
 
 function q1(s: string): string {
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
@@ -50,7 +44,6 @@ function fileSize(p: string): number {
   return isNaN(n) ? -1 : n;
 }
 
-/** GET 文本；失败返回 "" */
 function httpGet(url: string): string {
   try {
     return String(http_request("GET", url, "", ""));
@@ -76,7 +69,7 @@ function buildQuery(params: any): string {
   return parts.length ? "?" + parts.join("&") : "";
 }
 
-/** 取文件内容：文本走 http_request，二进制用 curl 直落盘。返回是否成功 */
+/** 取文件落盘：文本走 http_request，二进制用 curl。返回是否成功 */
 function fetchTo(target: string, url: string): boolean {
   const binary = /\.(png|jpe?g|gif|webp|ico|zip|gz|pdf|woff2?|ttf|mp4|mp3|wasm)$/i.test(target);
   if (binary) {
@@ -89,6 +82,7 @@ function fetchTo(target: string, url: string): boolean {
   return fileSize(target) > 0;
 }
 
+/** slug 校验：允许 name 或 @ns/name，禁止 .. 与非法字符 */
 function safeSlug(s: string): string {
   if (!s) return "";
   const v = String(s).trim();
@@ -97,14 +91,9 @@ function safeSlug(s: string): string {
   return v;
 }
 
+/** 本地目录名：@ns/name → ns-name */
 function localName(slug: string): string {
   return slug.replace(/^@/, "").replace(/\//g, "-").toLowerCase();
-}
-
-function pickZh(o: any): string {
-  if (!o) return "";
-  if (typeof o === "string") return o;
-  return o.zh || o.en || "";
 }
 
 /** 兼容 {"args": "{...}"} 与直接参数两种调用形态 */
@@ -117,9 +106,7 @@ function parseArgs(args: string): any {
   return p || {};
 }
 
-// ============ 技能市场 ============
-
-/** 搜索云技能市场 SkillHub（免鉴权）。空 q 时按下载量列热门。参数: {q?, category?, page?, pageSize?, sort?} */
+/** 搜索云技能市场（免鉴权）。空 q 时按下载量列热门。参数: {q?, category?, page?, pageSize?, sort?} */
 export function tool_wb_skill_search(args: string): string {
   const p = parseArgs(args);
   const limit = Math.min(parseInt(p.pageSize || p.limit || 10, 10) || 10, 50);
@@ -180,7 +167,7 @@ export function tool_wb_skill_show(args: string): string {
   return lines.join("\n");
 }
 
-/** 安装云技能到本地 ~/.mizar/skills/<name>/（含 assets/references 等子目录）。参数: {slug, dir?, force?} */
+/** 安装云技能到 ~/.mizar/skills/<name>/（含 assets/references 等子目录）。参数: {slug, dir?, force?} */
 export function tool_wb_skill_install(args: string): string {
   const p = parseArgs(args);
   const slug = safeSlug(p.slug);
@@ -203,131 +190,10 @@ export function tool_wb_skill_install(args: string): string {
     const url = SKILLHUB + "/api/v1/skills/" + slug + "/file?path=" + encodeURIComponent(rel);
     if (fetchTo(target, url)) ok.push(rel + " (" + fileSize(target) + "B)"); else bad.push(rel);
   }
-  const head: string[] = ["已安装技能 → " + dest];
+  const head: string[] = ["已安装技能 → " + dest + "（来源: SkillHub）"];
   if (fileSize(dest + "/SKILL.md") <= 0) head.push("⚠ 缺少 SKILL.md，mizar 不会发现该技能");
   head.push("成功 " + ok.length + " 个: " + ok.join(", "));
   if (bad.length) head.push("失败: " + bad.join(", "));
   head.push("（技能目录自动发现，无需重启）");
   return head.join("\n");
-}
-
-// ============ 专家市场 ============
-
-function loadExperts(force: boolean): any {
-  if (!force) {
-    const age = parseInt(sh("test -f " + q1(EXPERT_CACHE) + " && echo $(( $(date +%s) - $(stat -c %Y " + q1(EXPERT_CACHE) + ") )) || echo -1").trim(), 10);
-    if (!isNaN(age) && age >= 0 && age < CACHE_TTL_SEC) {
-      try {
-        const j = JSON.parse(String(fs_read(EXPERT_CACHE) || ""));
-        if (j && j.experts) return j;
-      } catch (e) { /* 落到重新下载 */ }
-    }
-  }
-  const t = httpGet(COS + "/expert_center.json");
-  let j: any = null;
-  try { j = JSON.parse(t); } catch (e) { j = null; }
-  if (!j || !j.experts) return null;
-  mkdirp(CACHE_DIR);
-  fs_write(EXPERT_CACHE, t);
-  return j;
-}
-
-/** 列出/搜索 WorkBuddy 专家（429 个，清单缓存 24h）。参数: {q?, type?=agent|team, category?, limit?, refresh?} */
-export function tool_wb_expert_list(args: string): string {
-  const p = parseArgs(args);
-  const j = loadExperts(!!p.refresh);
-  if (!j) return "拉取专家清单失败";
-  const limit = Math.min(parseInt(p.limit || 20, 10) || 20, 100);
-  const q = String(p.q || "").toLowerCase();
-  const all = j.experts || [];
-  let nAgent = 0;
-  let nTeam = 0;
-  for (let i = 0; i < all.length; i++) { if (all[i].expertType === "agent") nAgent++; else nTeam++; }
-  const rows: any[] = [];
-  for (let i = 0; i < all.length && rows.length < limit; i++) {
-    const e = all[i];
-    if (p.type && e.expertType !== p.type) continue;
-    if (p.category && e.categoryId !== p.category) continue;
-    if (q) {
-      const hay = [pickZh(e.displayName), e.displayName ? e.displayName.en : "",
-        pickZh(e.profession), e.id, e.plugin, (e.tags || []).map(pickZh).join(" ")].join(" ").toLowerCase();
-      if (hay.indexOf(q) < 0) continue;
-    }
-    rows.push(e);
-  }
-  const lines: string[] = ["专家清单 v" + (j.version || "?") + " 更新于 " + (j.lastUpdated || "?") +
-    "，共 " + all.length + " 个（agent " + nAgent + " / team " + nTeam + "）"];
-  if (q || p.type || p.category) lines[0] += "；命中 " + rows.length + " 个";
-  for (let i = 0; i < rows.length; i++) {
-    const e = rows[i];
-    lines.push((i + 1) + ". " + pickZh(e.displayName) + "（" + pickZh(e.profession) + "）  id=" + e.id +
-      "  类型=" + e.expertType + "  分类=" + e.categoryId);
-  }
-  lines.push("\n安装：wb_expert_install {\"id\":\"<id>\"}");
-  return lines.join("\n");
-}
-
-/** 下载专家包（persona prompt + 该专家 Skills + 头像）到 ~/.mizar/skills/expert-<id>/。参数: {id, force?, skills?} */
-export function tool_wb_expert_install(args: string): string {
-  const p = parseArgs(args);
-  const id = String(p.id || "").trim();
-  if (!/^[A-Za-z0-9_\-]+$/.test(id)) return "id 非法";
-  const j = loadExperts(false);
-  if (!j) return "拉取专家清单失败";
-  let e: any = null;
-  const all = j.experts || [];
-  for (let i = 0; i < all.length; i++) { if (all[i].id === id) { e = all[i]; break; } }
-  if (!e) return "未找到专家 id=" + id;
-  if (!/^[A-Za-z0-9_\-]+$/.test(e.plugin || "")) return "该专家 plugin 名异常，跳过";
-
-  const dest = SKILLS_DIR + "/expert-" + id.toLowerCase();
-  if (!p.force && fileSize(dest + "/SKILL.md") > 0) return "已存在: " + dest + "（加 force:true 覆盖）";
-  mkdirp(dest);
-
-  const base = COS + "/plugins/" + e.plugin;
-  const lines: string[] = ["专家: " + pickZh(e.displayName) + "（" + pickZh(e.profession) + "） → " + dest];
-
-  fetchTo(dest + "/plugin.json", base + "/.codebuddy-plugin/plugin.json");
-  let meta: any = null;
-  try { meta = JSON.parse(String(fs_read(dest + "/plugin.json") || "")); } catch (err) { meta = null; }
-
-  let promptPath = e.promptFile || "";
-  if (!promptPath && meta && meta.agents && meta.agents.length) promptPath = meta.agents[0];
-  if (promptPath) {
-    // promptFile 形如 "/plugins/<plugin>/agents/x.md"，剥掉 COS 根前缀 → 相对插件目录
-    let rel = String(promptPath).replace(/^\.?\//, "");
-    const pre = "plugins/" + e.plugin + "/";
-    if (rel.indexOf(pre) === 0) rel = rel.slice(pre.length);
-    if (rel.indexOf("..") < 0 && fetchTo(dest + "/agent.md", base + "/" + rel)) {
-      const md = String(fs_read(dest + "/agent.md") || "");
-      if (md.length > 50) {
-        fs_write(dest + "/SKILL.md", md);
-        lines.push("· persona → SKILL.md (" + md.length + " 字节)");
-      } else lines.push("· persona 内容异常: " + rel);
-    } else lines.push("· persona 下载失败: " + rel);
-  } else lines.push("· 无 promptFile，跳过 persona");
-
-  if (p.skills !== false && meta && meta.skills && meta.skills.length) {
-    for (let i = 0; i < meta.skills.length; i++) {
-      const raw = String(meta.skills[i]).replace(/^\.?\//, "");
-      if (raw.indexOf("..") >= 0) continue;
-      const dir = raw.replace(/\/SKILL\.md$/, "");
-      const short = dir.split("/").pop();
-      const target = dest + "/skills/" + short;
-      mkdirp(target);
-      if (fetchTo(target + "/SKILL.md", base + "/" + raw)) lines.push("· skill " + short + " (" + fileSize(target + "/SKILL.md") + "B)");
-    }
-  }
-
-  const avatar = String(e.avatar || (meta && meta.avatar) || "").replace(/^\.?\//, "");
-  if (avatar && avatar.indexOf("..") < 0) {
-    if (!fetchTo(dest + "/avatar.png", base + "/" + avatar)) fetchTo(dest + "/avatar.png", COS + "/" + avatar);
-  }
-
-  if (fileSize(dest + "/SKILL.md") <= 0) {
-    lines.push("⚠ 没有 SKILL.md，技能系统不会加载该专家；可手工把 agent.md 内容补成 frontmatter 格式");
-  } else {
-    lines.push("已落地，mizar 技能目录自动发现，无需重启。");
-  }
-  return lines.join("\n");
 }
