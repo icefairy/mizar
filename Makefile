@@ -29,7 +29,8 @@
 BINARY  := mizar
 PKG     := ./cmd/mizar
 # 发布产物打包目录（tgz 归档存放处，每个平台/架构仅保留最新两个版本）
-SFT_DIR := /data/store/softs/mizar
+# 可用环境变量覆盖（CI 上该路径不存在且不可写，会自动跳过 tgz 打包）。
+SFT_DIR ?= /data/store/softs/mizar
 # 版本号取自 cmd/mizar/main.go 的 `var version = "vX.Y.Z"`
 VERSION := $(shell sed -n 's/^var version = "\(.*\)"/\1/p' cmd/mizar/main.go)
 LDFLAGS := -s -w
@@ -108,7 +109,7 @@ release:
 # 清理策略：同一键下按版本号升序排列，仅保留最后两个（最新两版），更旧的删除。
 TARBALL_KEYS := linux-amd64 linux-arm64 windows-amd64.exe win7.exe
 release-tgz:
-	@mkdir -p $(SFT_DIR)
+	@mkdir -p $(SFT_DIR) 2>/dev/null || { echo "  ⚠ 无法创建 $(SFT_DIR)（只读/不存在），跳过 tgz 打包"; exit 0; }
 	@[ -n "$(VERSION)" ] || { echo "!! 无法从 cmd/mizar/main.go 解析版本号"; exit 1; }
 	@for key in $(TARBALL_KEYS); do \
 		src="dist/$(BINARY)-$$key"; \
