@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mizar/internal/engine"
 )
@@ -156,5 +157,34 @@ func TestSkillMarketSearchAndInstall(t *testing.T) {
 		} else if !strings.Contains(string(b), "demo skill body") {
 			t.Fatalf("文件内容不对 %s", p)
 		}
+	}
+}
+
+// 命令元注解 @timeout / @ack 应被解析到 Command 上（否则插件命令会被 TUI 的
+// 5s 默认超时打断，长耗时命令也没有即时反馈）。
+func TestSkillMarketCommandMeta(t *testing.T) {
+	dir := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "assets", "extensions", "skill_market.ts"))
+	if err != nil {
+		t.Skipf("skill_market.ts 不存在: %v", err)
+	}
+	os.WriteFile(filepath.Join(dir, "skill_market.ts"), src, 0o644)
+	m := NewManager(dir, hostWithHTTP(t, t.TempDir()))
+	if _, failed := m.LoadAll(); len(failed) > 0 {
+		t.Fatalf("load failed: %v", failed)
+	}
+	cmd, ok := m.GetCommand("market")
+	if !ok {
+		t.Fatal("/market 未注册")
+	}
+	if cmd.Timeout != 90*time.Second {
+		t.Fatalf("Timeout 应为 90s，实际 %v", cmd.Timeout)
+	}
+	if !strings.Contains(cmd.Ack, "技能市场") {
+		t.Fatalf("Ack 未解析: %q", cmd.Ack)
+	}
+	// 插件命令默认超时应为 60s（不是 TUI 的 5s），否则网络型命令必超时
+	if defaultPluginCmdTimeout != 60*time.Second {
+		t.Fatalf("默认超时应为 60s，实际 %v", defaultPluginCmdTimeout)
 	}
 }

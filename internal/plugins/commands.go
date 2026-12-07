@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +19,14 @@ type Command struct {
 	Description string // 帮助文本
 	PluginFile  string // 来源插件文件
 	Run         func(args string) (string, error)
+	Timeout     time.Duration // 执行超时；0=沿用调用方默认
+	Ack         string        // 执行前的即时提示；空=不提示
 }
+
+// defaultPluginCmdTimeout 插件命令的默认执行超时。
+// 插件命令常常访问网络（搜索、下载、调 API），沿用 TUI 侧 5s 默认值不够用；
+// 插件可在函数注释里用「@timeout 30s」显式覆盖。
+const defaultPluginCmdTimeout = 60 * time.Second
 
 // collectCommands 从引擎收集 command_* 函数。
 func (m *Manager) collectCommands(filename string, vm *engine.Engine) []Command {
@@ -36,10 +44,13 @@ func (m *Manager) collectCommands(filename string, vm *engine.Engine) []Command 
 			continue
 		}
 		cmdName := strings.TrimPrefix(name, "command_")
+		timeout, ack := parseCmdMeta(pluginFuncComment(src, name), defaultPluginCmdTimeout)
 		cmds = append(cmds, Command{
 			Name:        cmdName,
 			Description: describePluginFunc(src, name),
 			PluginFile:  filename,
+			Timeout:     timeout,
+			Ack:         ack,
 			Run: func(args string) (string, error) {
 				res, err := vm.Call(name, args)
 				if err != nil {
@@ -53,6 +64,32 @@ func (m *Manager) collectCommands(filename string, vm *engine.Engine) []Command 
 		})
 	}
 	return cmds
+}
+
+// parseCmdMeta 从命令函数注释里解析元注解：
+//
+//	@timeout 30s   —— 执行超时（Go duration 或纯秒数）
+//	@ack 正在搜索…  —— 执行前的即时提示（长耗时命令避免"卡住没反应"）
+func parseCmdMeta(comment []string, defTimeout time.Duration) (time.Duration, string) {
+	timeout := defTimeout
+	ack := ""
+	for _, ln := range comment {
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "*"))
+		low := strings.ToLower(t)
+		if strings.HasPrefix(low, "@timeout ") {
+			v := strings.TrimSpace(t[len("@timeout "):])
+			if d, err := time.ParseDuration(v); err == nil && d > 0 {
+				timeout = d
+			} else if secs, err2 := strconv.Atoi(v); err2 == nil && secs > 0 {
+				timeout = time.Duration(secs) * time.Second
+			}
+			continue
+		}
+		if strings.HasPrefix(low, "@ack ") {
+			ack = strings.TrimSpace(t[len("@ack "):])
+		}
+	}
+	return timeout, ack
 }
 
 // removeCommandsLocked 移除某插件注册的所有命令。

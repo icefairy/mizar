@@ -421,8 +421,25 @@ func (m *Manager) pluginSourceText(filename string) string {
 // 无注释时返回兜底说明。
 func describePluginFunc(src, funcName string) string {
 	fallback := "插件提供的能力，直接调用（参数为 JSON 字符串，如有疑问可 /help 查看）"
-	if src == "" {
+	var kept []string
+	for _, ln := range pluginFuncComment(src, funcName) {
+		if strings.HasPrefix(ln, "@") {
+			continue // 注解行（@timeout/@ack/...）不进描述
+		}
+		kept = append(kept, ln)
+	}
+	if len(kept) == 0 {
 		return fallback
+	}
+	return strings.Join(kept, " ")
+}
+
+// pluginFuncComment 收集函数定义紧邻上方的注释行（含 @ 开头的注解行）。
+// 允许函数上方 1 个空行的留白（常见风格），但已收集到注释后遇到空行即截止，
+// 避免跨块合并（如插件头部说明把每个工具注释都吞掉）。
+func pluginFuncComment(src, funcName string) []string {
+	if src == "" {
+		return nil
 	}
 	lines := strings.Split(src, "\n")
 	needle := "function " + funcName + "("
@@ -430,12 +447,10 @@ func describePluginFunc(src, funcName string) string {
 		if !strings.Contains(ln, needle) {
 			continue
 		}
-		// 从定义行向上收集紧邻注释（最多 8 行）；头插保证顺序与源码一致。
-		// 允许函数上方 1 个空行的留白（常见风格），但已收集到注释后遇到空行即截止，
-		// 避免跨块合并（如插件头部说明把每个工具注释都吞掉）。
+		// 头插保证顺序与源码一致。
 		var block []string
 		skippedBlank := false
-		for j := i - 1; j >= 0 && j >= i-8; j-- {
+		for j := i - 1; j >= 0 && j >= i-12; j-- {
 			t := strings.TrimSpace(lines[j])
 			if t == "" {
 				if len(block) > 0 || skippedBlank {
@@ -449,14 +464,14 @@ func describePluginFunc(src, funcName string) string {
 			}
 			if strings.HasPrefix(t, "/**") || strings.HasPrefix(t, "/*") {
 				body := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "/**"), "/*"))
-				if body != "" && !strings.HasPrefix(body, "@") {
+				if body != "" {
 					block = append([]string{body}, block...)
 				}
 				break
 			}
 			if strings.HasPrefix(t, "*") { // JSDoc 中间行
 				body := strings.TrimSpace(strings.TrimPrefix(t, "*"))
-				if body != "" && !strings.HasPrefix(body, "@") {
+				if body != "" {
 					block = append([]string{body}, block...)
 				}
 				continue
@@ -470,12 +485,9 @@ func describePluginFunc(src, funcName string) string {
 			}
 			break // 其他代码行结束注释块
 		}
-		if len(block) > 0 {
-			return strings.Join(block, " ")
-		}
-		return fallback
+		return block
 	}
-	return fallback
+	return nil
 }
 
 func (m *Manager) collectTools(filename string, vm *engine.Engine) []Tool {

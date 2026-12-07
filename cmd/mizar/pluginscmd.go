@@ -146,12 +146,7 @@ func disablePlugin(pm *plugins.Manager, a *agent.Agent, arg string) (string, err
 	}
 	pm.SetPluginDisabled(name, true)
 	// 同步命令注册表（该插件导出的命令需移除）
-	cmds := make([]agent.Command, 0, len(pm.Commands()))
-	for _, c := range pm.Commands() {
-		cc := c
-		cmds = append(cmds, agent.Command{Name: cc.Name, Description: cc.Description, PluginFile: cc.PluginFile, Run: cc.Run})
-	}
-	a.Commands.SyncFromPlugins(cmds)
+	a.Commands.SyncFromPlugins(pluginAgentCommands(pm))
 	a.ReloadTools()
 	return fmt.Sprintf("⛔ 已禁用 %s（已卸载，配置已持久化）", name), nil
 }

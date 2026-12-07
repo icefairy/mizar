@@ -19,6 +19,7 @@
   - **TUI 斜杠命令 `/market`**（给人用的交互路径，不必让模型代劳）：
     `/market <关键词>` 搜到带编号的清单 → `/market install <编号>` 直接装；另有 `/market hot`（按下载量列热门）、`/market show <编号|slug>`（看详情）、`/market install <编号> [目录名]`。编号→slug 的映射缓存在 `~/.mizar/skill-market/last-search.json`，跨命令可用。
     （TUI 现有 ↑↓ 选择器是 `/model` 专用、硬编码在 `modelPicker`，插件侧弹不出；编号方式零侵入且交互成本只多敲一个数字，后续如需要再在 TUI 侧通用化 picker。）
+  - **插件命令的执行超时与即时提示可声明**：此前插件命令一律沿用 TUI 的 5s 默认超时，网络型命令（技能市场搜索实测 5.5–6s）必然被判定超时且毫无反馈。现在 `plugins.Command` 带 `Timeout`/`Ack` 字段，插件可在命令函数注释里用 `@timeout 90s`、`@ack 正在访问技能市场…` 声明；未声明时默认 **60s**（`defaultPluginCmdTimeout`），不再是 5s。三个命令注册点（启动、`/plugins` 启停、热重载）统一走 `pluginAgentCommands(pm)` 转换，不再各自手抄字段。
 
 ## [未发布] — 2026-12-04 MCP 授权场景不再乱撞：错误带出授权地址 + 新增 open_url 工具
 

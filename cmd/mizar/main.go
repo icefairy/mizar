@@ -804,12 +804,7 @@ func main() {
 	loaded, failed := pm.LoadAll()
 	// 同步插件导出的斜杠命令到注册表（NewAgent 时插件尚未加载，
 	// 与 helpers.go reloadPlugins 的 SyncFromPlugins 同一套路径）
-	pcmds := make([]agent.Command, 0, len(pm.Commands()))
-	for _, c := range pm.Commands() {
-		cc := c
-		pcmds = append(pcmds, agent.Command{Name: cc.Name, Description: cc.Description, PluginFile: cc.PluginFile, Run: cc.Run})
-	}
-	a.Commands.SyncFromPlugins(pcmds)
+	a.Commands.SyncFromPlugins(pluginAgentCommands(pm))
 	for _, f := range loaded {
 		log.Printf("插件加载: %s", f)
 	}

@@ -263,7 +263,12 @@ function resolveTarget(tok: string): string {
   return safeSlug(tok);
 }
 
-/** /market —— 云技能市场（搜索 / 详情 / 安装）。参数: [关键词] | hot | show <编号|slug> | install <编号|slug> [目录名] */
+/**
+ * /market —— 云技能市场（搜索 / 详情 / 安装）。
+ * 参数: [关键词] | hot | show <编号|slug> | install <编号|slug> [目录名]
+ * @timeout 90s
+ * @ack 正在访问技能市场…
+ */
 export function command_market(args: string): string {
   const raw = String(args || "").trim();
   if (!raw) {

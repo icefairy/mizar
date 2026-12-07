@@ -344,12 +344,7 @@ func resolvePluginName(pm *plugins.Manager, arg string) string {
 func reloadPlugins(pm *plugins.Manager, a *agent.Agent) string {
 	loaded, failed := pm.ReloadAll()
 	// 同步插件导出的斜杠命令到注册表
-	cmds := make([]agent.Command, 0, len(pm.Commands()))
-	for _, c := range pm.Commands() {
-		cc := c
-		cmds = append(cmds, agent.Command{Name: cc.Name, Description: cc.Description, PluginFile: cc.PluginFile, Run: cc.Run})
-	}
-	a.Commands.SyncFromPlugins(cmds)
+	a.Commands.SyncFromPlugins(pluginAgentCommands(pm))
 	// 失效系统提示缓存（工具列表已变化，下次 SystemPrompt 重建）
 	a.ReloadTools()
 
@@ -419,4 +414,22 @@ func buildBashEchoContent(cmd, output string, err error) string {
 		sb.WriteString(fmt.Sprintf("\n[exit error: %v]", err))
 	}
 	return sb.String()
+}
+
+// pluginAgentCommands 把插件管理器的命令转成 agent.Command（保留超时与 Ack）。
+// 三个调用点（启动注册、/plugins 启停、热重载）共用，避免转换时漏字段。
+func pluginAgentCommands(pm *plugins.Manager) []agent.Command {
+	pcs := pm.Commands()
+	out := make([]agent.Command, 0, len(pcs))
+	for _, c := range pcs {
+		out = append(out, agent.Command{
+			Name:        c.Name,
+			Description: c.Description,
+			PluginFile:  c.PluginFile,
+			Run:         c.Run,
+			Timeout:     c.Timeout,
+			Ack:         c.Ack,
+		})
+	}
+	return out
 }
