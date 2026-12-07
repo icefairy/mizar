@@ -25,7 +25,10 @@ function homeDir(): string {
   try { h = env("MIZAR_HOME") || env("HOME") || ""; } catch (e) { h = ""; }
   return h || "/root";
 }
-const SKILLS_DIR = homeDir().replace(/\/+$/, "") + "/.mizar/skills";
+const MIZAR_DIR = homeDir().replace(/\/+$/, "") + "/.mizar";
+const SKILLS_DIR = MIZAR_DIR + "/skills";
+const STATE_DIR = MIZAR_DIR + "/skill-market";
+const LAST_SEARCH = STATE_DIR + "/last-search.json";
 
 function q1(s: string): string {
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
@@ -196,4 +199,109 @@ export function tool_market_skill_install(args: string): string {
   if (bad.length) head.push("失败: " + bad.join(", "));
   head.push("（技能目录自动发现，无需重启）");
   return head.join("\n");
+}
+
+// ============ 斜杠命令 /market（TUI 交互式搜索 → 编号选择 → 安装） ============
+//
+// 为什么用「两步式编号选择」而不是 TUI 弹窗选择器：
+// TUI 的 ↑↓ 选择器目前是 /model 专用（硬编码在 modelPicker），做成通用组件要改
+// 主程序渲染管线；插件侧无法弹出。编号方式的交互成本只有「多敲一个数字」，
+// 却零侵入、纯增量，符合最小改动。若日后需要 ↑↓，再在 TUI 侧通用化 picker。
+
+/** 统一取搜索结果行（关键词或热门） */
+function searchRows(q: string, limit: number): any[] {
+  if (q) {
+    const d = getJSON(SKILLHUB + "/api/v1/search" + buildQuery({ q: q, limit: limit }));
+    return d && d.results ? d.results : [];
+  }
+  const d = getJSON(SKILLHUB + "/api/skills" + buildQuery({ page: 1, pageSize: limit, sortBy: "downloads", order: "desc" }));
+  return d && d.data && d.data.skills ? d.data.skills : [];
+}
+
+function rowSlug(r: any): string {
+  return r.slug || (r.namespace ? r.namespace.publicSlug : "");
+}
+
+/** 行 → 编号清单文本，同时把 slug 序列写进缓存供 /market install <编号> 使用 */
+function saveAndFormatRows(rows: any[], title: string): string {
+  const cache: any[] = [];
+  const out: string[] = [title];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const slug = rowSlug(r);
+    const ns = r.namespace ? r.namespace.canonicalName : "";
+    cache.push({ n: i + 1, slug: slug, ns: ns, name: r.displayName || r.name || slug });
+    out.push("  [" + (i + 1) + "] " + (r.displayName || r.name || slug) +
+      "   下载 " + (r.downloads || 0) + (r.category ? "   分类 " + r.category : "") +
+      "\n      " + String(r.description || "").slice(0, 110));
+  }
+  mkdirp(STATE_DIR);
+  fs_write(LAST_SEARCH, JSON.stringify({ ts: Date.now(), rows: cache }));
+  out.push("");
+  out.push("安装：/market install <编号>   例：/market install 2");
+  out.push("看详情：/market show <编号>");
+  return out.join("\n");
+}
+
+function loadCache(): any[] {
+  try {
+    const j = JSON.parse(String(shell_exec("cat " + q1(LAST_SEARCH) + " 2>/dev/null; true") || ""));
+    return j && j.rows ? j.rows : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+/** 把「编号 | slug | @ns/slug」解析成 slug */
+function resolveTarget(tok: string): string {
+  if (!tok) return "";
+  if (/^\d+$/.test(tok)) {
+    const rows = loadCache();
+    const hit = rows.filter((r: any) => r.n === parseInt(tok, 10));
+    return hit.length ? hit[0].slug : "";
+  }
+  return safeSlug(tok);
+}
+
+/** /market —— 云技能市场（搜索 / 详情 / 安装）。参数: [关键词] | hot | show <编号|slug> | install <编号|slug> [目录名] */
+export function command_market(args: string): string {
+  const raw = String(args || "").trim();
+  if (!raw) {
+    return [
+      "云技能市场（SkillHub）",
+      "  /market <关键词>              搜索技能（结果带编号）",
+      "  /market hot                   按下载量列热门",
+      "  /market show <编号|slug>      查看详情",
+      "  /market install <编号> [目录]  安装到 ~/.mizar/skills/（装完即被技能系统发现）",
+      "",
+      "例：/market ppt  →  /market install 1",
+    ].join("\n");
+  }
+  const parts = raw.split(/\s+/);
+  const sub = parts[0].toLowerCase();
+
+  if (sub === "hot") {
+    const rows = searchRows("", 20);
+    if (!rows.length) return "拉取热门失败（检查网络）";
+    return saveAndFormatRows(rows, "热门技能（按下载量，前 20）：");
+  }
+
+  if (sub === "show") {
+    const slug = resolveTarget(parts[1] || "");
+    if (!slug) return "请给编号或 slug，例如 /market show 1";
+    return tool_market_skill_show(JSON.stringify({ slug: slug }));
+  }
+
+  if (sub === "install") {
+    const slug = resolveTarget(parts[1] || "");
+    if (!slug) return "请给编号或 slug，例如 /market install 1";
+    const p: any = { slug: slug };
+    if (parts[2]) p.dir = parts[2].replace(/[^A-Za-z0-9_\-]/g, "");
+    return tool_market_skill_install(JSON.stringify(p));
+  }
+
+  // 其余一律当关键词搜索
+  const rows = searchRows(raw, 15);
+  if (!rows.length) return "没搜到「" + raw + "」相关技能";
+  return saveAndFormatRows(rows, "搜索「" + raw + "」共 " + rows.length + " 条：");
 }

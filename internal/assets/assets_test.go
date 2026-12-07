@@ -52,7 +52,7 @@ func TestEmbeddedSkillMarket(t *testing.T) {
 	src := string(data)
 	for _, want := range []string{
 		"tool_market_skill_search", "tool_market_skill_show", "tool_market_skill_install",
-		"api.skillhub.cn",
+		"command_market", "api.skillhub.cn",
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("skill_market.ts 缺少 %q", want)

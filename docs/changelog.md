@@ -16,6 +16,9 @@
   - 网络统一走宿主 `http_request`（Go 原生 HTTP，自动跟随 302 → COS、无 fork 开销，实测单包秒级）；仅二进制文件（png/jpg/zip/pdf…）回退 `curl` 直落盘，避免字符串通道损坏字节。
   - 家目录用 `env("MIZAR_HOME") || env("HOME")`，不硬编码 `/root`；slug 与文件路径均做 `..`/绝对路径校验。
   - 工具命名不带厂商前缀；付费技能（`channelPricing`）文件可读但仅限自用，商用需查 `securityReports` / `sourceUrl` 许可。
+  - **TUI 斜杠命令 `/market`**（给人用的交互路径，不必让模型代劳）：
+    `/market <关键词>` 搜到带编号的清单 → `/market install <编号>` 直接装；另有 `/market hot`（按下载量列热门）、`/market show <编号|slug>`（看详情）、`/market install <编号> [目录名]`。编号→slug 的映射缓存在 `~/.mizar/skill-market/last-search.json`，跨命令可用。
+    （TUI 现有 ↑↓ 选择器是 `/model` 专用、硬编码在 `modelPicker`，插件侧弹不出；编号方式零侵入且交互成本只多敲一个数字，后续如需要再在 TUI 侧通用化 picker。）
 
 ## [未发布] — 2026-12-04 MCP 授权场景不再乱撞：错误带出授权地址 + 新增 open_url 工具
 
