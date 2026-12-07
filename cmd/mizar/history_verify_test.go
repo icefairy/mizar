@@ -41,3 +41,40 @@ func TestRecentUserMessagesEmpty(t *testing.T) {
 		t.Fatalf("want empty, got %#v", got)
 	}
 }
+
+// 斜杠命令（以及 ! 本地命令）提交后应进入输入历史，可按 ↑ 调回重发。
+// 这是「不进 m.agent.Initial」的那部分输入，靠 inputHistory 补上。
+func TestInputHistoryIncludesSlashCommands(t *testing.T) {
+	m := &tuiModel{agent: &agent.Agent{}}
+	m.recordInput("/market cocos")
+	m.recordInput("帮我看看这个仓库")
+	m.recordInput("!ls -la")
+	m.recordInput("/market cocos") // 相邻重复不重复记
+	m.recordInput("/market ppt")
+
+	got := m.recentUserMessages()
+	want := []string{"/market ppt", "/market cocos", "!ls -la", "帮我看看这个仓库", "/market cocos"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("recentUserMessages = %#v, want %#v", got, want)
+	}
+	// 第一次按 ↑ 拿到的就是最近一条命令
+	if got[0] != "/market ppt" {
+		t.Fatalf("↑ 首条应为最近命令，实际 %q", got[0])
+	}
+}
+
+// 相邻重复不记录；历史长度有上限。
+func TestRecordInputDedupAndCap(t *testing.T) {
+	m := &tuiModel{agent: &agent.Agent{}}
+	m.recordInput("a")
+	m.recordInput("a")
+	if len(m.inputHistory) != 1 {
+		t.Fatalf("相邻重复应合并，实际 %v", m.inputHistory)
+	}
+	for i := 0; i < 700; i++ {
+		m.recordInput("/cmd" + string(rune('a'+i%26)) + string(rune('0'+i%10)) + string(rune('A'+i%26)))
+	}
+	if len(m.inputHistory) > 500 {
+		t.Fatalf("历史应截断到 500，实际 %d", len(m.inputHistory))
+	}
+}

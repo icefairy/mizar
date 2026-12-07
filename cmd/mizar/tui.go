@@ -170,6 +170,7 @@ type tuiModel struct {
 	queueVisible     bool                     // queueView 当前是否在 flex 中可见
 	histIdx          int                      // 历史消息浏览索引（-1=不浏览，0=最新，1=上一条…）
 	histSnapshot     string                   // 浏览历史时保存的输入框快照
+	inputHistory     []string                 // 本会话提交过的输入（含 / 斜杠命令、! 本地命令，最旧在前）
 	numpadState      int                      // 小键盘状态机：0=等待\x1b, 1=看到\x1bO, 2=收到\x1bOx
 	cacheMiss        *agent.CacheMissDetector // 显著缓存未命中提示（懒初始化）
 	cacheMissEnabled atomic.Bool              // 缓存命中率下跌提示开关（默认关闭，可在设置中开启）
@@ -988,21 +989,49 @@ func sameUsage(a, b *agent.Usage) bool {
 		a.CachedTokens == b.CachedTokens
 }
 
-// recentUserMessages 从 m.agent.Initial 收集「普通用户消息」（role=user 且非内部消息：
-// 排除 KindToolResult 工具结果（AI 执行输出）、KindSummary 压缩摘要等），并按最新在前的
-// 顺序返回，供输入区 ↑/↓ 历史浏览填充。AI 回复（role=assistant）与工具结果均不参与循环。
+// recentUserMessages 返回输入区 ↑/↓ 历史浏览用的条目（最新在前，与 histIdx=0 表示
+// 「最新一条」的语义对齐）。
+//
+// 数据源优先 m.inputHistory —— 它记录了本会话**所有**提交过的输入，包括不进
+// m.agent.Initial 的斜杠命令（/market、/model …）与 ! 本地命令，这样敲过的命令
+// 也能按 ↑ 调回来重发。inputHistory 在 newTuiModel 里用会话历史的普通用户消息预填，
+// 因此续接会话后旧消息同样可回溯。
+//
+// 未预填时（如单测直接构造 tuiModel）回退到从 m.agent.Initial 提取「普通用户消息」
+// （role=user 且 Kind==""，排除工具结果/压缩摘要等内部消息）。
 func (m *tuiModel) recentUserMessages() []string {
-	out := make([]string, 0, len(m.agent.Initial)/2+1)
-	for _, msg := range m.agent.Initial {
-		if msg.Role == agent.RoleUser && msg.Kind == "" {
-			out = append(out, msg.Content)
+	out := make([]string, 0, len(m.inputHistory))
+	if len(m.inputHistory) > 0 {
+		out = append(out, m.inputHistory...)
+	} else {
+		for _, msg := range m.agent.Initial {
+			if msg.Role == agent.RoleUser && msg.Kind == "" {
+				out = append(out, msg.Content)
+			}
 		}
 	}
-	// 反转：最新在前（与 histIdx=0 表示「最新一条」的语义对齐）
+	// 反转：最新在前
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out
+}
+
+// recordInput 把一次提交的原文记入 inputHistory（相邻重复不重复记），
+// 供 ↑ 键调回，包括 / 斜杠命令与 ! 本地命令。
+func (m *tuiModel) recordInput(s string) {
+	if s == "" {
+		return
+	}
+	if n := len(m.inputHistory); n > 0 && m.inputHistory[n-1] == s {
+		return
+	}
+	m.inputHistory = append(m.inputHistory, s)
+	// 防无限增长：只保留最近 500 条
+	const maxHist = 500
+	if len(m.inputHistory) > maxHist {
+		m.inputHistory = append([]string(nil), m.inputHistory[len(m.inputHistory)-maxHist:]...)
+	}
 }
 
 // =============================================================================
@@ -1654,6 +1683,12 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		if cfg.CacheMissNotice != nil && *cfg.CacheMissNotice {
 			m.cacheMissEnabled.Store(true)
 			agent.SetCacheMissNoticeEnabled(true) // 同步全局开关（供 server 侧共用）
+		}
+	}
+	// 用会话历史里的普通用户消息预填输入历史，保证续接会话后 ↑ 仍能回溯旧提问
+	for _, msg := range a.Initial {
+		if msg.Role == agent.RoleUser && msg.Kind == "" {
+			m.recordInput(msg.Content)
 		}
 	}
 	// 若有加载的历史消息，渲染到聊天区
@@ -2348,6 +2383,8 @@ func (m *tuiModel) submitInput(s string) {
 	if s == "" {
 		return
 	}
+	// 记入输入历史（含 / 斜杠命令与 ! 本地命令），供 ↑ 键调回重发
+	m.recordInput(s)
 	// "!" 前缀：本地命令经平台默认 shell 直接执行（不经模型），命令与输出都纳入对话历史。
 	if strings.HasPrefix(s, "!") {
 		cmd := strings.TrimSpace(strings.TrimPrefix(s, "!"))

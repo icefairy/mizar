@@ -5,6 +5,15 @@
 > 内置浏览器驱动 `browser_use`、Windows 桌面自动化 `pc_use`、TUI 拖选复制走 tcell 剪贴板、
 > Web 静态资源 ETag、思考参数按 ThinkingStyle 分离等。
 
+## [未发布] — 2026-12-07 TUI：↑ 历史回顾纳入斜杠命令
+
+### ✨ 改进
+
+- **TUI 输入历史补上斜杠命令**：此前 ↑/↓ 只回溯会话历史里的普通用户消息，`/market`、`/model`、`!ls` 这类**不写入 `agent.Initial`** 的输入敲过就没了，得重新手打。现在 TUI 维护独立的 `inputHistory`（`tuiModel.recordInput`），记录本会话**所有**提交过的原文（普通消息、`/` 斜杠命令、`!` 本地命令、排队/steer 的消息），↑ 即可调回重发。
+  - 相邻重复不重复记录；上限 500 条（超限丢最旧）。
+  - 启动时用会话历史里的普通用户消息预填，续接会话后旧提问依然可回溯。
+  - `recentUserMessages()` 优先读 `inputHistory`，未预填时回退原 `agent.Initial` 提取逻辑（单测直接构造 `tuiModel` 的场景不受影响）。
+
 ## [未发布] — 2026-12-07 内置云技能市场插件 skill_market
 
 ### ✨ 新增
