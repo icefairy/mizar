@@ -13,6 +13,7 @@
   const settingsSave = $("settingsSave"), settingsMsg = $("settingsMsg"), refreshModels = $("refreshModels");
   const qkModel = $("qkModel"), qkThinking = $("qkThinking"), quickMsg = $("quickMsg");
   const brandVer = $("brandVer"), statusbar = $("statusbar"), queueMode = $("queueMode"), queueLabel = $("queueLabel");
+  const sideVer = $("sideVer");
   const autoScrollSteps = $("autoScrollSteps");
   const queueBar = $("queueBar");
   const jumpBottom = $("jumpBottom"), composerEl = $("composer"), composerToggle = $("composerToggle"),
@@ -576,14 +577,37 @@
     appView.classList.add("hidden");
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
   }
+  // applyVersion 把版本号落到顶栏标签、左侧栏底部与页面标题。
+  // 三处展示各有用途：左栏常驻（随时可看）、顶栏紧凑（桌面宽屏）、标题（多标签时区分）。
+  function applyVersion(v) {
+    if (!v) return;
+    if (brandVer) brandVer.textContent = v;
+    if (sideVer) {
+      sideVer.textContent = v;
+      sideVer.title = "开阳 Mizar " + v + "（点击复制）";
+    }
+    setBaseTitle("开阳 Mizar " + v);
+  }
+  if (sideVer) {
+    sideVer.addEventListener("click", () => {
+      const txt = (sideVer.textContent || "").trim();
+      if (!txt || txt === "v—") return;
+      // 复用全局复制通道（clipboard API 不可用时退回 execCommand）
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(
+          () => flashQuick("已复制版本号：" + txt),
+          () => flashQuick("复制失败：" + txt)
+        );
+      } else {
+        flashQuick("版本号：" + txt);
+      }
+    });
+  }
   function enterApp(j) {
     loginView.classList.add("hidden");
     appView.classList.remove("hidden");
     setModelTag(j.model);
-    if (brandVer && j.version) {
-      brandVer.textContent = j.version;
-      setBaseTitle("开阳 Mizar " + j.version);
-    }
+    applyVersion(j.version);
     input.focus();
     connectWS();
     loadQueue();          // 恢复上次未发出的排队消息（页面被回收前的）
@@ -2351,7 +2375,7 @@
     .then((r) => (r.ok ? r.json() : null))
     .then((j) => {
       if (!j || !j.version) return;
-      setBaseTitle("开阳 Mizar " + j.version);
+      applyVersion(j.version);
       const sub = document.querySelector(".login-card .sub");
       if (sub) sub.textContent = "Agent Web UI · " + j.version;
     })
