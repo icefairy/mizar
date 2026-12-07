@@ -5,6 +5,17 @@
 > 内置浏览器驱动 `browser_use`、Windows 桌面自动化 `pc_use`、TUI 拖选复制走 tcell 剪贴板、
 > Web 静态资源 ETag、思考参数按 ThinkingStyle 分离等。
 
+## [未发布] — 2026-12-07 版本号文档化 + 同步守卫测试
+
+### ✨ 改进
+
+- **README 顶部明确标注当前版本**：标题下加「当前版本：`v0.8.15`」一行 + Version 徽章，不用再翻 changelog 或跑 `--version` 才知道版本。
+- **README 新增「版本号从哪来」章节**：说明唯一真源是 `cmd/mizar/main.go` 的 `var version`，并列表区分「自动派生」（`--version`、TUI 横幅、WebUI 三处、`Makefile` 发布包名、`/web/api/version`）与「需手改」（README 顶部两行、changelog 版本标题），附发版三步清单。
+- **新增同步守卫测试** `cmd/mizar/version_doc_test.go`：
+  - `TestReadmeVersionInSync` —— README 顶部的版本行与徽章必须等于 `main.go` 的 `version`；
+  - `TestChangelogHasCurrentVersion` —— changelog 顶部必须有当前版本的 `## [vX.Y.Z] — 日期` 段落。
+  发版漏改文档从「靠人记性」变成「`go test` 直接失败」，报错文案直接告诉你要补哪一行。
+
 ## [未发布] — 2026-12-07 WebUI：左侧栏常驻显示版本号
 
 ### ✨ 改进
