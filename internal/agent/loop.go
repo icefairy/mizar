@@ -548,10 +548,9 @@ func (a *Agent) buildVolatileSection() string {
 	if a.SkillsPrompt != "" {
 		sb.WriteString(a.SkillsPrompt)
 	}
-	// 结构化长期记忆（C-7，volatile：memory 工具写入后 SetMemoryPrompt 刷新）
-	if a.MemoryPrompt != "" {
-		sb.WriteString(a.MemoryPrompt)
-	}
+	// 结构化长期记忆已移到「历史之后、本轮 user 之前」以 user 消息追加（见 Run），
+	// 不再拼进 system：memory 写入频繁，放 system 会字节级改写整条前缀、
+	// 作废其后所有历史的缓存。此处刻意不再写 a.MemoryPrompt。
 	// 插件目录信息（引导模型自己创建/扩展插件）
 	if a.PluginDir != "" {
 		pluginNames := a.Plugins.PluginNames()
@@ -597,11 +596,13 @@ func (a *Agent) ReloadTools() {
 	a.systemPromptCache = ""
 }
 
-// SetMemoryPrompt 更新结构化记忆注入段（C-7）并失效系统提示缓存。
-// memory 工具写入后调用，使新增事实当轮即进入模型视野。
+// SetMemoryPrompt 更新结构化记忆注入段（C-7）。
+//
+// 缓存友好（2026-12-07 P1）：**不再清空 systemPromptCache**。
+// memory 写入后新事实通过 Run 里「历史之后追加一条 KindMemory 消息」当轮进入模型视野，
+// 不再改写 system 前缀。原来清空缓存会让整条 system+历史作废、命中率断崖。
 func (a *Agent) SetMemoryPrompt(p string) {
 	a.MemoryPrompt = p
-	a.systemPromptCache = ""
 }
 
 // Run 执行任务。返回最终回复。
@@ -706,6 +707,18 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	// 合并发生在出口——llm.encodeMessagesWithImages 里统一收口，保证真正发出去的
 	// 请求「有且仅有一条 system 且在第一条」（严格 vLLM 的硬约束）。
 	histEnd := len(msgs)
+	// 结构化长期记忆（C-7，2026-12-07 P1 缓存优化）：以独立 user 消息追加在
+	// 「会话历史之后、本轮 user 之前」，而不是拼进 system。
+	//
+	// 为什么是这个位置：prompt cache 按最长公共前缀算。memory 写入频繁（每次写入
+	// 内容都变），放 system 会字节级改写整条前缀、作废其后全部历史的缓存；
+	// 放在历史之后则只有它自己这一条失效，前面的 system + 长历史逐字节稳定。
+	// 对齐 DS Harness 的「变更追加到历史尾部」范式。
+	// 放在 turnMsg 之前（而非之后）是因为时间戳挂 turnMsg 尾部，memory 在它前面
+	// 才能被算进「本轮请求前缀」参与缓存；且 memory 不进 Initial，不会逐轮累积。
+	if mem := strings.TrimSpace(a.MemoryPrompt); mem != "" {
+		msgs = append(msgs, Message{Role: RoleUser, Kind: KindMemory, Content: mem})
+	}
 	turnMsg := Message{Role: RoleUser, Content: task}
 	if clock != "" {
 		// 时间挂在正文尾部（同一轮内是最后一段），保证前面每个字节都能命中前缀缓存。
