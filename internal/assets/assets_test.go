@@ -42,26 +42,29 @@ func TestReleaseNoOverwrite(t *testing.T) {
 	}
 }
 
-// wb_market.ts 必须随二进制内嵌，且只导出 SkillHub 技能市场的 3 个工具。
-// 专家市场（WorkBuddy 内网/客户端 CDN）非公开，按用户要求不接。
-func TestEmbeddedWbMarket(t *testing.T) {
-	data, err := FS.ReadFile("extensions/wb_market.ts")
+// skill_market.ts 必须随二进制内嵌，且只导出技能市场的 3 个工具。
+// 命名不带厂商前缀（与 WorkBuddy 无关），专家市场非公开接口故不接入。
+func TestEmbeddedSkillMarket(t *testing.T) {
+	data, err := FS.ReadFile("extensions/skill_market.ts")
 	if err != nil {
-		t.Fatalf("wb_market.ts 未内嵌: %v", err)
+		t.Fatalf("skill_market.ts 未内嵌: %v", err)
 	}
 	src := string(data)
 	for _, want := range []string{
-		"tool_wb_skill_search", "tool_wb_skill_show", "tool_wb_skill_install",
+		"tool_market_skill_search", "tool_market_skill_show", "tool_market_skill_install",
 		"api.skillhub.cn",
 	} {
 		if !strings.Contains(src, want) {
-			t.Fatalf("wb_market.ts 缺少 %q", want)
+			t.Fatalf("skill_market.ts 缺少 %q", want)
 		}
 	}
-	// 不应再包含专家市场相关代码/域名
-	for _, unwanted := range []string{"wb_expert", "expert-marketplace", "expert_center"} {
+	// 不应残留专家市场/厂商前缀代码
+	for _, unwanted := range []string{"wb_expert", "wb_skill", "expert-marketplace", "expert_center"} {
 		if strings.Contains(src, unwanted) {
-			t.Fatalf("wb_market.ts 不应包含 %q（专家市场已移除）", unwanted)
+			t.Fatalf("skill_market.ts 不应包含 %q", unwanted)
 		}
+	}
+	if _, err := FS.ReadFile("extensions/wb_market.ts"); err == nil {
+		t.Fatal("旧文件 wb_market.ts 应已删除")
 	}
 }

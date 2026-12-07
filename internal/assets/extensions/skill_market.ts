@@ -1,6 +1,6 @@
-// wb_market.ts — SkillHub 云技能市场接入（搜索 / 详情 / 安装）
+// skill_market.ts — 云技能市场接入（SkillHub，公开免鉴权；搜索 / 详情 / 安装）
 //
-// 数据源：https://api.skillhub.cn（腾讯 SkillHub，免鉴权）
+// 数据源：https://api.skillhub.cn（公开技能市场，无需登录）
 //   搜索   GET /api/v1/search?q=&limit=
 //   热门   GET /api/skills?page=&pageSize=&sortBy=downloads&order=desc
 //   详情   GET /api/v1/skills/<slug>
@@ -107,7 +107,7 @@ function parseArgs(args: string): any {
 }
 
 /** 搜索云技能市场（免鉴权）。空 q 时按下载量列热门。参数: {q?, category?, page?, pageSize?, sort?} */
-export function tool_wb_skill_search(args: string): string {
+export function tool_market_skill_search(args: string): string {
   const p = parseArgs(args);
   const limit = Math.min(parseInt(p.pageSize || p.limit || 10, 10) || 10, 50);
   if (p.q) {
@@ -122,7 +122,7 @@ export function tool_wb_skill_search(args: string): string {
         "  [slug=" + r.slug + (ns ? "  ns=" + ns : "") + "]  下载 " + (r.downloads || 0) +
         "  分类 " + (r.category || "-") + "\n   " + String(r.description || "").slice(0, 100));
     }
-    out.push("\n安装：wb_skill_install {\"slug\":\"<slug>\"}");
+    out.push("\n安装：market_skill_install {\"slug\":\"<slug>\"}");
     return out.join("\n");
   }
   const data = getJSON(SKILLHUB + "/api/skills" + buildQuery({
@@ -141,7 +141,7 @@ export function tool_wb_skill_search(args: string): string {
 }
 
 /** 查看云技能详情（版本/安全报告/文件清单/定价）。参数: {slug} */
-export function tool_wb_skill_show(args: string): string {
+export function tool_market_skill_show(args: string): string {
   const p = parseArgs(args);
   const slug = safeSlug(p.slug);
   if (!slug) return "slug 非法";
@@ -168,7 +168,7 @@ export function tool_wb_skill_show(args: string): string {
 }
 
 /** 安装云技能到 ~/.mizar/skills/<name>/（含 assets/references 等子目录）。参数: {slug, dir?, force?} */
-export function tool_wb_skill_install(args: string): string {
+export function tool_market_skill_install(args: string): string {
   const p = parseArgs(args);
   const slug = safeSlug(p.slug);
   if (!slug) return "slug 非法（示例：ppt 或 @ns/skill）";
