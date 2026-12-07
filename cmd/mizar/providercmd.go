@@ -43,7 +43,7 @@ func applyProvider(client *llm.OpenAI, a *agent.Agent, ctxWindow *int, p config.
 	if p.ContextWindow > 0 && ctxWindow != nil {
 		*ctxWindow = p.ContextWindow
 		if a != nil && a.Compactor != nil {
-			a.Compactor.ContextWindow = p.ContextWindow
+			a.Compactor.TuneForWindow(p.ContextWindow)
 		}
 	}
 }

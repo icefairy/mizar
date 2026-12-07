@@ -160,7 +160,7 @@ func (s *Server) applyProviderConfig(p config.Provider) {
 		}
 	}
 	if p.ContextWindow > 0 && s.agent.Compactor != nil {
-		s.agent.Compactor.ContextWindow = p.ContextWindow
+		s.agent.Compactor.TuneForWindow(p.ContextWindow)
 	}
 	// 模型切换后速度统计重置
 	s.stats.resetModel()

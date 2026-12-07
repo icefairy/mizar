@@ -77,6 +77,46 @@ func DefaultCompactor(summarize func([]Message) (string, error)) *Compactor {
 	}
 }
 
+// TuneForWindow 按模型上下文窗口自适应调整 Reserve/KeepRecent，是窗口调整的单一入口。
+//
+// 缓存友好（对齐 DS Harness 长前缀复用）：KeepRecent 随窗口**双向**自适应——
+// 大窗口时放大到约 15% 窗口（1M → 150k），压缩后保留长前缀继续命中上游缓存；
+// 小窗口时缩到不超过窗口 1/3，保证压缩后确实降到阈值以下、不反复触发。
+//
+// 历史坑：原来注入点只有「缩小」逻辑（keep > n/3 才降），用户配 1M 窗口时
+// keep 仍停在默认 2 万 → 每次压缩把前缀砍回 2 万 → cache 段长不起来、
+// 命中率卡在 96% 档。放大分支就是为修这个。
+//
+// 约束：
+//   - window <= 0 直接忽略（不合法值不破坏现有配置）
+//   - Reserve 不超过窗口 1/5；Keep 不超过窗口 1/3、不小于 500
+//   - 128k 默认窗口下 15%=19200 < 默认 20000，不触发放大 → 老行为不变
+func (c *Compactor) TuneForWindow(window int) {
+	if c == nil || window <= 0 {
+		return
+	}
+	c.ContextWindow = window
+	if c.ReserveTokens > window/5 {
+		c.ReserveTokens = window / 5
+	}
+	target := window * 15 / 100 // 缓存友好的长前缀目标
+	if target > window/3 {
+		target = window / 3
+	}
+	if target < 500 {
+		target = 500
+	}
+	// 双向：过小放大（大窗口场景），过大缩小（小窗口场景）。
+	if c.KeepRecentTokens < target {
+		c.KeepRecentTokens = target
+	} else if c.KeepRecentTokens > window/3 {
+		c.KeepRecentTokens = window / 3
+	}
+	if c.KeepRecentTokens < 500 {
+		c.KeepRecentTokens = 500
+	}
+}
+
 // EstimateTokens 估算消息 token 数（保守启发式：中文按字符，其他按 3.5 字符/token）。
 // 参照 pi 的 estimateTokens：非 ASCII 按 3.5 字符/token（pi 1.1 从 4 降到 3.5）。
 // 4 会低估 ASCII 密集内容（日志/JSON/源码）的 token，导致压缩触发偏晚而请求超限。

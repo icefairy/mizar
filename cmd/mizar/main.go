@@ -1496,7 +1496,7 @@ func main() {
 			if cfg.ContextWindow > 0 {
 				*ctxWindow = cfg.ContextWindow
 				if a.Compactor != nil {
-					a.Compactor.ContextWindow = cfg.ContextWindow
+					a.Compactor.TuneForWindow(cfg.ContextWindow)
 				}
 			}
 			// 插件热重载 + 命令同步 + 系统提示缓存失效（统一逻辑见 reloadPlugins）
@@ -2143,18 +2143,9 @@ func main() {
 				cfg.ContextWindow = n
 				*ctxWindow = n
 				if a.Compactor != nil {
-					a.Compactor.ContextWindow = n
-					// 同步小窗口兜底（与启动逻辑一致）：reserve/keep 不超过窗口合理比例
-					if a.Compactor.ReserveTokens > n/5 {
-						a.Compactor.ReserveTokens = n / 5
-					}
-					if a.Compactor.KeepRecentTokens > n/3 {
-						a.Compactor.KeepRecentTokens = n / 3
-					}
-					// 下限兜底（同启动逻辑）：keepRecent 过小会让压缩后仍超阈值，反复触发
-					if a.Compactor.KeepRecentTokens < 500 {
-						a.Compactor.KeepRecentTokens = 500
-					}
+					// 统一走 TuneForWindow：双向自适应（大窗口放大 keep 养长缓存前缀，
+					// 小窗口缩小避免反复触发），与启动逻辑共用单一事实源。
+					a.Compactor.TuneForWindow(n)
 				}
 				if err := config.Save(config.DefaultPath(), cfg); err != nil {
 					return "", fmt.Errorf("持久化失败: %v", err)
@@ -2759,18 +2750,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			return client2.SummarizeMessages(msgs, summaryTokens)
 		})
 		a.Compactor.MaxSummaryTokens = summaryTokens
-		a.Compactor.ContextWindow = *ctxWindow
-		// 小窗口兜底（参照 auto_offload 教训）：reserve/keep 不能超过窗口的合理比例，
-		// 否则压缩恒触发或永不触发。
-		if a.Compactor.ReserveTokens > *ctxWindow/5 {
-			a.Compactor.ReserveTokens = *ctxWindow / 5
-		}
-		if a.Compactor.KeepRecentTokens > *ctxWindow/3 {
-			a.Compactor.KeepRecentTokens = *ctxWindow / 3
-		}
-		if a.Compactor.KeepRecentTokens < 500 {
-			a.Compactor.KeepRecentTokens = 500
-		}
+		// 统一走 TuneForWindow：双向自适应 reserve/keep，大窗口放大 keep 养长缓存前缀。
+		a.Compactor.TuneForWindow(*ctxWindow)
 		log.Printf("会话压缩开启 (window=%d, reserve=%d, keep=%d)", a.Compactor.ContextWindow, a.Compactor.ReserveTokens, a.Compactor.KeepRecentTokens)
 	}
 
