@@ -109,22 +109,24 @@ release:
 # 清理策略：同一键下按版本号升序排列，仅保留最后两个（最新两版），更旧的删除。
 TARBALL_KEYS := linux-amd64 linux-arm64 windows-amd64.exe win7.exe
 release-tgz:
-	@mkdir -p $(SFT_DIR) 2>/dev/null || { echo "  ⚠ 无法创建 $(SFT_DIR)（只读/不存在），跳过 tgz 打包"; exit 0; }
-	@[ -n "$(VERSION)" ] || { echo "!! 无法从 cmd/mizar/main.go 解析版本号"; exit 1; }
-	@for key in $(TARBALL_KEYS); do \
+	@if ! mkdir -p "$(SFT_DIR)" 2>/dev/null; then \
+		echo "  ⚠ 无法创建 $(SFT_DIR)（只读/不存在），跳过 tgz 打包"; exit 0; \
+	fi; \
+	[ -n "$(VERSION)" ] || { echo "!! 无法从 cmd/mizar/main.go 解析版本号"; exit 1; }; \
+	for key in $(TARBALL_KEYS); do \
 		src="dist/$(BINARY)-$$key"; \
 		[ -f "$$src" ] || continue; \
 		out="$(SFT_DIR)/$(BINARY)_$(VERSION)-$${key}.tgz"; \
 		tar -czf "$$out" -C dist "$$(basename $$src)"; \
 		printf "  打包 %-40s %5s MB\n" "$$(basename $$out)" $$(( $$(stat -c %s "$$out") / 1048576 )); \
-	done
-	@echo "--- 清理旧版本（每个平台/架构仅保留最新两个）---"
-	@for key in $(TARBALL_KEYS); do \
+	done; \
+	echo "--- 清理旧版本（每个平台/架构仅保留最新两个）---"; \
+	for key in $(TARBALL_KEYS); do \
 		old=$$(ls -1 "$(SFT_DIR)/$(BINARY)_"*"-$${key}.tgz" 2>/dev/null | sort -V | head -n -2); \
 		if [ -n "$$old" ]; then echo "$$old" | while read -r f; do echo "  删除 $$(basename "$$f")"; rm -f "$$f"; done; fi; \
-	done
-	@echo "--- $(SFT_DIR) ---"
-	@ls -1 "$(SFT_DIR)"/*.tgz 2>/dev/null | xargs -r -n1 basename
+	done; \
+	echo "--- $(SFT_DIR) ---"; \
+	ls -1 "$(SFT_DIR)"/*.tgz 2>/dev/null | xargs -r -n1 basename
 
 # 单平台发布：只编 linux/amd64 或 linux/arm64，各自内嵌对应 Zig。
 # 用法: make release-amd64 / make release-arm64
