@@ -500,14 +500,18 @@
   });
   // 附件 → 缩略图 HTML。图片显示小图（<img>），其余显示 📄 图标。
   // thumbUrl 是带 inline=1 的可预览下载链接（附件落盘于当前会话工作空间）。
-  function attachmentsHTML(atts, thumbUrl) {
+  // urlFn(a) 可返回字符串（缩略图与原图同址），或返回 {thumb, full}：
+  // 缩略图走服务端 ?thumb=（大图不塞进 <img>），点开时才下载原图。
+  function attachmentsHTML(atts, urlFn) {
     if (!atts || !atts.length) return "";
     const items = atts.map((a) => {
       const nm = a.name || "";
-      const src = thumbUrl ? thumbUrl(a) : "";
+      const u = urlFn ? urlFn(a) : "";
+      const src = (u && typeof u === "object") ? (u.thumb || u.full || "") : (u || "");
+      const full = (u && typeof u === "object") ? (u.full || src) : src;
       if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(nm) && src) {
-        return '<span class="msg-att"><img class="att-thumb" src="' + src + '" alt="' + esc(nm) +
-          '" title="' + esc(nm) + '" loading="lazy"></span>';
+        return '<span class="msg-att"><img class="att-thumb" src="' + esc(src) + '" data-full="' + esc(full) +
+          '" alt="' + esc(nm) + '" title="' + esc(nm) + '" loading="lazy"></span>';
       }
       return '<span class="msg-att file"><span class="att-ico">📄</span><span class="att-name">' + esc(nm) + '</span></span>';
     });
@@ -519,7 +523,7 @@
     wrap.querySelectorAll("img.att-thumb").forEach((img) => {
       img.addEventListener("click", (e) => {
         e.stopPropagation();
-        openLightbox(img.src, img.title || "");
+        openLightbox(img.dataset.full || img.src, img.title || "");
       });
     });
   }
@@ -532,7 +536,13 @@
     const paths = atts.map((a) => a && a.path).filter(Boolean);
     if (!paths.length) return text;
     const drop = new Set();
-    paths.forEach((p) => { drop.add("读取图片 " + p); drop.add("读取文件 " + p); });
+    paths.forEach((p) => {
+      drop.add("读取图片 " + p);
+      drop.add("读取文件 " + p);
+      // 本轮刚发出的消息还没经过服务端展开，正文里是原始的 @file:<abs> 引用。
+      // 不剥掉的话用户会看到一串路径文本（附件已用缩略图展示，那是噪音）。
+      drop.add("@file:" + p);
+    });
     const kept = text.split("\n").filter((line) => !drop.has(line.trim()));
     return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
@@ -541,7 +551,7 @@
     const wrap = document.createElement("div");
     wrap.className = "msg user";
     wrap.__raw = stripAttachDirectives(text == null ? "" : String(text), attachments);
-    const atts = attachmentsHTML(attachments, (a) => attachURL(curConv, a.name));
+    const atts = attachmentsHTML(attachments, attachURLPair(curConv));
     wrap.innerHTML = whoHtml("我", ts) + '<div class="body">' + atts + '</div>' +
       '<div class="msg-actions"><button class="act msg-copy" type="button">复制</button></div>';
     const body = wrap.querySelector(".body");
@@ -554,14 +564,17 @@
   // addSteerMsg 打断/注入成功的消息：已经进入当前循环，直接在本轮里显示成
   // 一条「我」的插话。它不再是待发消息——待发队列里对应项已被移除，
   // 本轮结束时也不会被重新补发（服务端已落到会话历史）。
-  function addSteerMsg(conv, text) {
+  function addSteerMsg(conv, text, attachments) {
     if (conv && curConv && conv !== curConv) return;   // 用户已切走，切回时从历史读回
     const wrap = document.createElement("div");
     wrap.className = "msg user steer";
-    wrap.__raw = text == null ? "" : String(text);
-    wrap.innerHTML = whoHtml("我（插话）") + '<div class="body"></div>' +
+    wrap.__raw = stripAttachDirectives(text == null ? "" : String(text), attachments);
+    const atts = attachmentsHTML(attachments, attachURLPair(conv || curConv));
+    wrap.innerHTML = whoHtml("我（插话）") + '<div class="body">' + atts + '</div>' +
       '<div class="msg-actions"><button class="act msg-copy" type="button">复制</button></div>';
-    wrap.querySelector(".body").textContent = wrap.__raw;
+    const body = wrap.querySelector(".body");
+    if (wrap.__raw) body.insertAdjacentHTML("beforeend", '<div class="text">' + esc(wrap.__raw) + '</div>');
+    bindThumbPreview(wrap);
     turnHost().appendChild(wrap);
     scrollLog();
     return wrap;
@@ -1674,7 +1687,9 @@
     input.value = "";
     autoGrow();
     clearInputDraft();
-    // 附件已随本条消息发出：清空预览，避免重复附加到下一条
+    // 附件已随本条消息发出：先快照（本轮气泡要按它画缩略图），再清空预览，
+    // 避免重复附加到下一条。
+    const sentAttach = pendingAttach.slice();
     if (pendingAttach.length) { pendingAttach = []; renderAttachPreview(); }
     const convId = curConv;
     // 服务端当前正在跑的会话（可能不是本会话，也可能来自别的浏览器标签）。
@@ -1714,7 +1729,7 @@
           // 立刻从待发队列移除（否则前端一直显示「排队/注入中」，误导用户
           // 以为还没生效、甚至以为会被重复发送），并在本轮里显示成一条用户插话。
           dropQueue(qid);
-          addSteerMsg(convId, text);
+          addSteerMsg(convId, text, sentAttach);
           flashQuick("已注入当前任务，模型下一步即生效");
         }
       } catch (e) {
@@ -1723,7 +1738,7 @@
       }
       return;
     }
-    await runTurn(text);
+    await runTurn(text, undefined, sentAttach);
   }
   // requestStop 停止当前任务：中止后台循环 + 清空本会话的待处理消息。
   async function requestStop() {
@@ -1746,12 +1761,14 @@
     else flashQuick(stopped ? "已发送停止请求（当前无运行任务）" : "停止失败");
   }
   // runTurn 执行一轮完整对话（用户消息 → 最终答复）。
-  async function runTurn(text, targetConv) {
+  async function runTurn(text, targetConv, attachments) {
     if (targetConv && targetConv !== curConv) curConv = targetConv;
     if (!curConv) await createConv();
     const myConv = curConv;
     newTurn();
-    addUserMsg(text);
+    // 带上本轮附件：此前只传正文，气泡里没有缩略图、只剩一串 @file: 路径，
+    // 用户要刷新页面（从落盘历史读回）才看得到预览。
+    addUserMsg(text, undefined, attachments);
     scrollLogForce();   // 用户刚发消息：无论之前翻到哪儿，都要看到这条与后续回答
     evtLog[myConv] = [];   // 新一轮开始：清掉上一轮缓存的增量事件
     busyConv = myConv;
@@ -1927,6 +1944,14 @@
     return "/web/api/workspace/download?conversation_id=" + encodeURIComponent(conv) +
       "&name=" + encodeURIComponent(name) + "&inline=1";
   }
+  // 预览用缩略图（最长边 480）：手机原图动辄 20MB+，直接塞进 <img> 会让预览区
+  // 长时间空白甚至拖死页面；点开 lightbox 时才拿原图。
+  function attachThumbURL(conv, name) {
+    return attachURL(conv, name) + "&thumb=480";
+  }
+  function attachURLPair(conv) {
+    return (a) => ({ thumb: attachThumbURL(conv, a.name || ""), full: attachURL(conv, a.name || "") });
+  }
   function isImageName(name) {
     return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || "");
   }
@@ -1940,7 +1965,7 @@
       chip.className = "attach-chip";
       chip.title = a.path;
       const thumb = isImageName(a.name)
-        ? Object.assign(document.createElement("img"), { src: a.url, alt: a.name })
+        ? Object.assign(document.createElement("img"), { src: a.thumbUrl || a.url, alt: a.name })
         : Object.assign(document.createElement("div"), { className: "file-ico", textContent: "📄" });
       const meta = document.createElement("div");
       meta.className = "meta";
@@ -1969,6 +1994,7 @@
         path: f.path,
         size: f.size || 0,
         url: attachURL(conv, f.name || ""),
+        thumbUrl: attachThumbURL(conv, f.name || ""),
       });
     });
     renderAttachPreview();

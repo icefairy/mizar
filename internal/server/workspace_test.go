@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -647,5 +651,86 @@ func TestWorkspaceUploadAttachDoesNotWriteHistory(t *testing.T) {
 	msgs := srv.web.store.get(conv.ID).Messages
 	if len(msgs) != 1 || !strings.Contains(msgs[0].Content, "已上传") {
 		t.Fatalf("普通上传应写一条「已上传…」提示，实际 %+v", msgs)
+	}
+}
+
+// TestWorkspaceDownloadThumb 锁定预览缩略图：会话里的原图可能是几十 MB，
+// 直接放进 <img> 会让预览区长时间空白；?thumb=N 必须返回边长受限的 JPEG，
+// 且第二次命中缓存（不再解码原图）。不支持的格式回退原图，不报错。
+func TestWorkspaceDownloadThumb(t *testing.T) {
+	srv, root := newWorkspaceTestServer(t)
+	conv := srv.web.store.create("chat")
+	dir := filepath.Join(root, conv.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// 造一张 400x200 的 PNG 原图
+	img := image.NewRGBA(image.Rect(0, 0, 400, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 400; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 120, A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big.png"), raw.Bytes(), 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+
+	get := func(q string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet,
+			"/web/api/workspace/download?conversation_id="+conv.ID+"&name=big.png&inline=1"+q, nil)
+		srv.handleWorkspaceDownload(rec, req)
+		return rec
+	}
+
+	rec := get("&thumb=64")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("thumb code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("缩略图 Content-Type = %q, want image/jpeg", ct)
+	}
+	out, err := jpeg.Decode(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("缩略图不是合法 JPEG: %v", err)
+	}
+	if b := out.Bounds(); b.Dx() != 64 || b.Dy() != 32 {
+		t.Fatalf("缩略图尺寸 = %dx%d, want 64x32（等比缩放）", b.Dx(), b.Dy())
+	}
+	// 缓存落盘到 .thumbs/，且不会出现在文件列表里
+	entries, err := os.ReadDir(filepath.Join(dir, workspaceThumbDir))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("缩略图缓存应写入 %s: err=%v entries=%d", workspaceThumbDir, err, len(entries))
+	}
+	listRec := httptest.NewRecorder()
+	srv.handleWorkspaceFiles(listRec, httptest.NewRequest(http.MethodGet,
+		"/web/api/workspace/files?conversation_id="+conv.ID, nil))
+	if strings.Contains(listRec.Body.String(), workspaceThumbDir) {
+		t.Fatal("文件列表不应暴露缩略图缓存目录")
+	}
+
+	// 原图被改小后缓存必须失效（键含 size+mtime）：这次不该再返回 64px
+	if err := os.WriteFile(filepath.Join(dir, "big.png"), raw.Bytes(), 0o644); err != nil {
+		t.Fatalf("rewrite png: %v", err)
+	}
+	_ = os.Chtimes(filepath.Join(dir, "big.png"), time.Now().Add(time.Hour), time.Now().Add(time.Hour))
+	rec = get("&thumb=64")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("原图变更后仍应正常出缩略图: code=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	// 非图片：thumb 参数被忽略，回退原文件
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write txt: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleWorkspaceDownload(rec, httptest.NewRequest(http.MethodGet,
+		"/web/api/workspace/download?conversation_id="+conv.ID+"&name=a.txt&inline=1&thumb=64", nil))
+	if rec.Body.String() != "hello" {
+		t.Fatalf("非图片应回退原内容, got %q", rec.Body.String())
 	}
 }

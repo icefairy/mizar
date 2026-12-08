@@ -1,9 +1,15 @@
 package server
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"mime"
 	"mizar/internal/agent"
@@ -11,8 +17,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	_ "image/gif"
+	_ "image/png"
 )
 
 // ============================================================================
@@ -26,6 +36,8 @@ const (
 	workspaceMaxUploadTotal = 100 << 20
 	// workspaceMaxFileBytes 单文件上限。
 	workspaceMaxFileBytes = 50 << 20
+	// workspaceThumbDir 预览缩略图缓存目录（位于会话工作空间内，列表接口不展示目录）。
+	workspaceThumbDir = ".thumbs"
 )
 
 // defaultWorkspaceRoot 默认工作空间根目录（跟随 HOME，测试可用临时 HOME 隔离）。
@@ -397,6 +409,16 @@ func (s *Server) handleWorkspaceDownload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer f.Close()
+	// ?thumb=N：直接给预览用的缩略图（最长边 ≤ N 的 JPEG）。
+	// 手机原图动辄 20MB+，放进 <img> 会让预览区长时间空白/卡死——
+	// 会话气泡里的小图必须走缩略图，点开大图才下载原图。
+	if q := strings.TrimSpace(r.URL.Query().Get("thumb")); q != "" {
+		if maxEdge, cerr := strconv.Atoi(q); cerr == nil {
+			if serveWorkspaceThumb(w, dir, name, full, fi, maxEdge) {
+				return
+			}
+		}
+	}
 	ct := mime.TypeByExtension(filepath.Ext(name))
 	if ct == "" {
 		ct = "application/octet-stream"
@@ -648,4 +670,133 @@ func (s *Server) handleWorkspaceCleanup(w http.ResponseWriter, r *http.Request) 
 		"skipped":     skipped,
 		"freed_bytes": freed,
 	})
+}
+
+// serveWorkspaceThumb 尝试以缩略图方式响应；返回 true 表示已写出响应，
+// 调用方不必再发送原图。不支持的格式（webp/bmp 等标准库不解码的）或解码失败
+// 一律返回 false，由调用方回退到原图——预览退化但不报错。
+// 结果缓存在 <dir>/.thumbs/（文件列表接口只列普通文件，且跳过目录，不会外露）：
+// 缓存键包含 mtime 与大小，原图被覆盖后自动失效，无需清理逻辑。
+func serveWorkspaceThumb(w http.ResponseWriter, dir, name, full string, fi os.FileInfo, maxEdge int) bool {
+	if maxEdge < 16 || maxEdge > 2048 {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".gif":
+	default:
+		return false
+	}
+	sum := sha256.Sum256([]byte(name))
+	cacheName := fmt.Sprintf("%s.%d.%d.%d.jpg", hex.EncodeToString(sum[:6]), maxEdge, fi.Size(), fi.ModTime().UnixNano())
+	cacheDir := filepath.Join(dir, workspaceThumbDir)
+	cachePath := filepath.Join(cacheDir, cacheName)
+	writeResp := func(b []byte) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Content-Disposition", "inline")
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		_, _ = w.Write(b)
+	}
+	if b, err := os.ReadFile(cachePath); err == nil {
+		writeResp(b)
+		return true
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	src, _, err := image.Decode(f)
+	if err != nil {
+		return false
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, scaleToMaxEdge(src, maxEdge), &jpeg.Options{Quality: 82}); err != nil {
+		return false
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err == nil {
+		if tmp, terr := os.CreateTemp(cacheDir, ".thumb-*"); terr == nil {
+			if _, werr := tmp.Write(buf.Bytes()); werr == nil {
+				_ = tmp.Close()
+				_ = os.Rename(tmp.Name(), cachePath)
+			} else {
+				_ = tmp.Close()
+				_ = os.Remove(tmp.Name())
+			}
+		}
+	}
+	writeResp(buf.Bytes())
+	return true
+}
+
+// scaleToMaxEdge 等比缩放到最长边不超过 maxEdge（只缩不放）。
+// 采样取「目标像素对应源区域」的均值：缩小场景质量足够，且不引入外部 resize 依赖。
+func scaleToMaxEdge(src image.Image, maxEdge int) image.Image {
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 {
+		return src
+	}
+	nw, nh := sw, sh
+	if sw >= sh {
+		if sw <= maxEdge {
+			return src
+		}
+		nw = maxEdge
+		nh = sh * maxEdge / sw
+	} else {
+		if sh <= maxEdge {
+			return src
+		}
+		nh = maxEdge
+		nw = sw * maxEdge / sh
+	}
+	if nw < 1 {
+		nw = 1
+	}
+	if nh < 1 {
+		nh = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	for y := 0; y < nh; y++ {
+		sy0 := b.Min.Y + y*sh/nh
+		sy1 := b.Min.Y + (y+1)*sh/nh
+		if sy1 <= sy0 {
+			sy1 = sy0 + 1
+		}
+		for x := 0; x < nw; x++ {
+			sx0 := b.Min.X + x*sw/nw
+			sx1 := b.Min.X + (x+1)*sw/nw
+			if sx1 <= sx0 {
+				sx1 = sx0 + 1
+			}
+			// 大区域按 4x4 采样上限抽样，避免超大原图退化成 O(n) 次逐像素读取。
+			stepY, stepX := 1, 1
+			if sy1-sy0 > 4 {
+				stepY = (sy1 - sy0) / 4
+			}
+			if sx1-sx0 > 4 {
+				stepX = (sx1 - sx0) / 4
+			}
+			var r, g, bl, a, n uint64
+			for sy := sy0; sy < sy1; sy += stepY {
+				for sx := sx0; sx < sx1; sx += stepX {
+					c := color.RGBAModel.Convert(src.At(sx, sy)).(color.RGBA)
+					r += uint64(c.R)
+					g += uint64(c.G)
+					bl += uint64(c.B)
+					a += uint64(c.A)
+					n++
+				}
+			}
+			if n == 0 {
+				continue
+			}
+			i := dst.PixOffset(x, y)
+			dst.Pix[i] = uint8(r / n)
+			dst.Pix[i+1] = uint8(g / n)
+			dst.Pix[i+2] = uint8(bl / n)
+			dst.Pix[i+3] = uint8(a / n)
+		}
+	}
+	return dst
 }
