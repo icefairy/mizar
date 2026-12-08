@@ -42,6 +42,17 @@ type convMessage struct {
 	Result string `json:"result,omitempty"`
 	// Err 工具执行错误（有值时 Result 可能为空）。
 	Err string `json:"err,omitempty"`
+	// Attachments 该用户消息随消息一起发送的附件（WebUI 粘贴/拖入的图片等）。
+	// 仅 Role=user 的正文消息才有值。存的是文件名/路径，前端据此渲染缩略图。
+	Attachments []messageAttachment `json:"attachments,omitempty"`
+}
+
+// messageAttachment 一条用户消息携带的一个附件。Name 为文件名（可作显示），
+// Path 为服务器上绝对路径（用于拼接 @file: 引用 / 下载预览），Size 为字节数。
+type messageAttachment struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Size int64  `json:"size"`
 }
 
 // isText 该消息是否应计入对话上下文（工具过程只是展示用，不进 LLM）。

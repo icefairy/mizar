@@ -463,13 +463,77 @@
     const t = fmtTs(ts);
     return '<div class="who">' + esc(name) + (t ? '<span class="ts">' + esc(t) + '</span>' : '') + '</div>';
   }
-  function addUserMsg(text, ts) {
+
+  // ---------- 图片放大预览（lightbox）----------
+  // 用一个全局遮罩层，点击消息里的图片缩略图时放大查看，点遮罩/X/Esc 关闭。
+  let lightbox = null;
+  function ensureLightbox() {
+    if (lightbox) return lightbox;
+    lightbox = document.createElement("div");
+    lightbox.className = "lightbox hidden";
+    lightbox.innerHTML =
+      '<img class="lightbox-img" alt="">' +
+      '<button class="lightbox-close" type="button" title="关闭">✕</button>' +
+      '<div class="lightbox-cap"></div>';
+    document.body.appendChild(lightbox);
+    lightbox.addEventListener("click", (e) => {
+      if (e.target === lightbox || e.target.classList.contains("lightbox-close")) closeLightbox();
+    });
+    lightbox.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLightbox(); });
+    return lightbox;
+  }
+  function openLightbox(src, name) {
+    const lb = ensureLightbox();
+    lb.querySelector(".lightbox-img").src = src;
+    lb.querySelector(".lightbox-cap").textContent = name || "";
+    lb.classList.remove("hidden");
+    lb.tabIndex = 0;
+    lb.focus();
+  }
+  function closeLightbox() {
+    if (!lightbox) return;
+    lightbox.classList.add("hidden");
+    lightbox.querySelector(".lightbox-img").removeAttribute("src");
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && lightbox && !lightbox.classList.contains("hidden")) closeLightbox();
+  });
+  // 附件 → 缩略图 HTML。图片显示小图（<img>），其余显示 📄 图标。
+  // thumbUrl 是带 inline=1 的可预览下载链接（附件落盘于当前会话工作空间）。
+  function attachmentsHTML(atts, thumbUrl) {
+    if (!atts || !atts.length) return "";
+    const items = atts.map((a) => {
+      const nm = a.name || "";
+      const src = thumbUrl ? thumbUrl(a) : "";
+      if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(nm) && src) {
+        return '<span class="msg-att"><img class="att-thumb" src="' + src + '" alt="' + esc(nm) +
+          '" title="' + esc(nm) + '" loading="lazy"></span>';
+      }
+      return '<span class="msg-att file"><span class="att-ico">📄</span><span class="att-name">' + esc(nm) + '</span></span>';
+    });
+    return '<span class="msg-attachments">' + items.join("") + '</span>';
+  }
+  // 为某气泡容器绑定点击放大：点 <img.att-thumb> 打开 lightbox
+  function bindThumbPreview(wrap) {
+    if (!wrap) return;
+    wrap.querySelectorAll("img.att-thumb").forEach((img) => {
+      img.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openLightbox(img.src, img.title || "");
+      });
+    });
+  }
+
+  function addUserMsg(text, ts, attachments) {
     const wrap = document.createElement("div");
     wrap.className = "msg user";
     wrap.__raw = text == null ? "" : String(text);
-    wrap.innerHTML = whoHtml("我", ts) + '<div class="body"></div>' +
+    const atts = attachmentsHTML(attachments, (a) => attachURL(curConv, a.name));
+    wrap.innerHTML = whoHtml("我", ts) + '<div class="body">' + atts + '</div>' +
       '<div class="msg-actions"><button class="act msg-copy" type="button">复制</button></div>';
-    wrap.querySelector(".body").textContent = wrap.__raw;
+    const body = wrap.querySelector(".body");
+    if (wrap.__raw) body.insertAdjacentHTML("beforeend", '<div class="text">' + esc(wrap.__raw) + '</div>');
+    bindThumbPreview(wrap);
     turnHost().appendChild(wrap);
     scrollLog();
     return wrap;
@@ -740,7 +804,7 @@
       msgs.forEach((m) => {
         if (m.role === "user") {
           newTurn();
-          addUserMsg(m.content, m.ts);
+          addUserMsg(m.content, m.ts, m.attachments);
           curTurn = turnEl;
         } else if (m.role === "assistant" && m.kind === "tool") {
           // 工具过程（刷新后从落盘历史恢复）：模型的说明 reason + 参数 + 结果

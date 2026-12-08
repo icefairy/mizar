@@ -517,6 +517,40 @@ func expandFileRefs(s string) string {
 	})
 }
 
+// fileRefRe 匹配 @file:<绝对路径>（与 atFileRefRe 一致，供提取附件用）。
+var fileRefRe = atFileRefRe
+
+
+// attachmentsFromRefs 从一段含 @file:<abs> 引用的文本里提取附件清单。
+// 与 expandFileRefs 对应：expand 负责把引用转成模型能读的自然语言指令，
+// 这里负责把引用解析成前端能渲染缩略图的附件元数据，一并落盘到用户消息。
+// 返回 nil 表示无附件。文件名取自路径最后一段，size 未知时填 0。
+func attachmentsFromRefs(s string) []messageAttachment {
+	if !strings.Contains(s, "@file:") {
+		return nil
+	}
+	var out []messageAttachment
+	seen := map[string]bool{}
+	for _, m := range atFileRefRe.FindAllStringSubmatch(s, -1) {
+		p := m[1]
+		// 必须是绝对路径（/tmp/a.png 或 C:\x\y.png），否则视为误匹配跳过
+		// （例：正文里写"@file:你的引用"不是附件）。Windows 盘符以字母冒号开头也放行。
+		if p == "" || seen[p] || !(p[0] == '/' || (len(p) >= 2 && p[1] == ':')) {
+			continue
+		}
+		seen[p] = true
+		name := path.Base(p)
+		if name == "" || name == "." {
+			name = p
+		}
+		out = append(out, messageAttachment{Name: name, Path: p})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -531,11 +565,15 @@ func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 斜杠命令拦截：/compact、/list_plugins 等由命令注册表处理，不发给 LLM。
+	// 附件必须在展开前解析：@file: 引用一旦被 expandFileRefs 替换成自然语言指令，
+	// 原始的 @file:<abs> 标记就没了，画不了缩略图。
+	atts := attachmentsFromRefs(body.Message)
 	// @file: 引用展开（附件随消息一起发送 → 模型据此读文件/图片）
 	body.Message = expandFileRefs(body.Message)
 	if out, ok := s.dispatchWebCommand(body.Message, body.ConversationID); ok {
 		if body.ConversationID != "" {
-			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message})
+			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message,
+				Attachments: atts})
 			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "assistant", Content: out})
 			s.web.store.setMode(body.ConversationID, "chat")
 		}
@@ -565,7 +603,7 @@ func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 		s.evt.reset(body.ConversationID)
 	}
 	s.runStartAt = time.Now()
-	reply, err := s.chatOnce(body.ConversationID, body.Message)
+	reply, err := s.chatOnce(body.ConversationID, body.Message, atts)
 	s.recordLLMUsage()
 	if body.ConversationID != "" {
 		s.draft.finish(body.ConversationID)
@@ -705,7 +743,7 @@ func (s *Server) compactWebConversation(convID, customPrompt string) string {
 
 // chatOnce 普通对话：按会话维护历史，直接调 LLM（无工具循环）。
 // 支持流式：底层 LLM 若实现 ChatStream，则逐分片通过 WS 广播。
-func (s *Server) chatOnce(convID, msg string) (string, error) {
+func (s *Server) chatOnce(convID, msg string, atts []messageAttachment) (string, error) {
 	client := s.agent.LLM
 	if client == nil {
 		return "", errString("LLM 未初始化")
@@ -767,7 +805,7 @@ func (s *Server) chatOnce(convID, msg string) (string, error) {
 	}
 	// 记录到会话
 	if convID != "" {
-		s.web.store.appendMsg(convID, convMessage{Role: "user", Content: msg})
+		s.web.store.appendMsg(convID, convMessage{Role: "user", Content: msg, Attachments: atts})
 		s.web.store.appendMsg(convID, convMessage{Role: "assistant", Content: reply})
 		s.web.store.setMode(convID, "chat")
 		s.maybeAutoTitle(convID)
@@ -789,6 +827,8 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "message required")
 		return
 	}
+	// 附件必须在展开前解析（见 handleWebChat 注释）
+	atts := attachmentsFromRefs(body.Message)
 	// @file: 引用展开（粘贴/拖入的附件随消息一起发送 → 模型据此读文件/图片）
 	body.Message = expandFileRefs(body.Message)
 	// 斜杠命令拦截：/compact、/list_plugins 等由命令注册表处理，不进入 Agent 循环。
@@ -881,7 +921,8 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	// 追加在它之后（此前是 Run 结束后才写 user+assistant，导致 steer 消息
 	// 排在用户原始提问之前，历史顺序错乱）。
 	if body.ConversationID != "" {
-		s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message})
+		s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message,
+			Attachments: atts})
 		s.web.store.setMode(body.ConversationID, "agent")
 	}
 	reply, err := ag.Run(body.Message)
@@ -962,7 +1003,8 @@ func (s *Server) handleWebSteer(w http.ResponseWriter, r *http.Request) {
 		ag.Steer(body.Content)
 		// 落盘到会话历史：否则刷新页面后这条纠正消息就不见了（只有内存里被循环消费）。
 		if body.ConversationID != "" {
-			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Content})
+			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Content,
+				Attachments: attachmentsFromRefs(body.Content)})
 		}
 		s.logf("web agent.steer: %s", truncateStr(body.Content, 80))
 	} else {

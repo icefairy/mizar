@@ -407,6 +407,20 @@ func TestExpandFileRefs(t *testing.T) {
 	}
 }
 
+// attachmentsFromRefs 应把 @file: 引用解析成附件清单（去重、取名）。
+func TestAttachmentsFromRefs(t *testing.T) {
+	if got := attachmentsFromRefs("没有@file:引用"); got != nil {
+		t.Fatalf("无引用应返回 nil，got %+v", got)
+	}
+	got := attachmentsFromRefs("看图\n\n@file:/data/a.png @file:/数据/b\u56fe.png 再来一次 @file:/data/a.png")
+	if len(got) != 2 {
+		t.Fatalf("应解析出 2 个附件（去重），got %d: %+v", len(got), got)
+	}
+	if got[0].Name != "a.png" || got[0].Path != "/data/a.png" || got[1].Name != "b\u56fe.png" {
+		t.Fatalf("附件字段不正确: %+v", got)
+	}
+}
+
 // 工作空间占用统计：应报出总大小、每个会话目录的占用与活跃天数，
 // 并标出「会话已删除」的孤儿目录（这正是磁盘长期占用的主要来源）。
 func TestWorkspaceUsageStats(t *testing.T) {
