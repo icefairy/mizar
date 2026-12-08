@@ -520,7 +520,6 @@ func expandFileRefs(s string) string {
 // fileRefRe 匹配 @file:<绝对路径>（与 atFileRefRe 一致，供提取附件用）。
 var fileRefRe = atFileRefRe
 
-
 // attachmentsFromRefs 从一段含 @file:<abs> 引用的文本里提取附件清单。
 // 与 expandFileRefs 对应：expand 负责把引用转成模型能读的自然语言指令，
 // 这里负责把引用解析成前端能渲染缩略图的附件元数据，一并落盘到用户消息。
@@ -1019,8 +1018,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		set := st.getSettings()
-		// 思考等级以运行时 LLM 客户端的实际值为准（真源是 config.json），
-		// 避免 webstore 里的旧值让界面显示与实际不符。
+		// 模型与思考等级以运行时 LLM 客户端的实际值为准（真源是 config.json，
+		// 与 TUI 一致），避免 webstore 里的旧值让界面显示与实际不符。
+		set.Model = s.agent.Model()
 		if t, ok := s.agent.LLM.(interface{ ThinkingEnabled() string }); ok {
 			set.Thinking = t.ThinkingEnabled()
 		}
@@ -1029,9 +1029,17 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"model":    s.agent.Model(),
 		})
 	case http.MethodPost:
-		var v webSettings
-		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+		// 局部合并：请求体里只出现的字段才覆盖，其余保持原值。
+		// 顶部快捷选模型/思考等级只 POST 一个字段，若直接整体替换，
+		// 温度、历史条数、系统提示等会被悄悄清空。
+		var patch map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 			errJSON(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+		v, merr := mergeSettings(st.getSettings(), patch)
+		if merr != nil {
+			errJSON(w, http.StatusBadRequest, merr.Error())
 			return
 		}
 		// 空模型 = 保持当前
@@ -1048,22 +1056,66 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		st.saveSettings(v)
 		// 应用到 LLM 客户端
 		s.applySettings(v)
-		// 思考等级持久化到 config.json（TUI 与 WebUI 共用的唯一真源），
+		// 模型与思考等级持久化到 config.json（TUI 与 WebUI 共用的唯一真源），
 		// 否则 WebUI 设置只在内存/webui.json 生效，重启或切到 TUI 就丢失。
-		if v.Thinking != "" {
+		if v.Thinking != "" || v.Model != "" {
 			if cfg, err := config.LoadForWrite(config.DefaultPath()); err == nil {
-				cfg.ThinkingLevel = v.Thinking
-				if err := config.Save(config.DefaultPath(), cfg); err != nil {
-					s.logf("WebUI 思考等级持久化失败: %v", err)
+				changed := false
+				if v.Thinking != "" && cfg.ThinkingLevel != v.Thinking {
+					cfg.ThinkingLevel = v.Thinking
+					changed = true
+				}
+				if v.Model != "" && cfg.Model != v.Model {
+					cfg.Model = v.Model
+					changed = true
+				}
+				if changed {
+					if err := config.Save(config.DefaultPath(), cfg); err != nil {
+						s.logf("WebUI 设置持久化失败: %v", err)
+					}
 				}
 			}
 		}
 		// 应用缓存命中率提示开关（进程级）
 		s.setCacheMissEnabled(v.ShowCacheMiss)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": v, "model": s.agent.Model()})
+		// 回吐「合并后」的完整设置（含未提交的字段），否则前端 curSettings 会被
+		// 这次局部提交覆盖成只剩 model，下次保存就把温度/托底等参数悄悄清空。
+		resp := st.getSettings()
+		resp.Model = s.agent.Model()
+		if t, ok := s.agent.LLM.(interface{ ThinkingEnabled() string }); ok {
+			resp.Thinking = t.ThinkingEnabled()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": resp, "model": s.agent.Model()})
 	default:
 		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// mergeSettings 把局部补丁合并到已有设置上（未出现的字段保持原值）。
+func mergeSettings(cur webSettings, patch map[string]json.RawMessage) (webSettings, error) {
+	base, err := json.Marshal(cur)
+	if err != nil {
+		return cur, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(base, &m); err != nil {
+		return cur, err
+	}
+	if m == nil {
+		m = make(map[string]json.RawMessage, len(patch))
+	}
+	for k, v := range patch {
+		m[k] = v
+	}
+	merged, err := json.Marshal(m)
+	if err != nil {
+		return cur, err
+	}
+	var out webSettings
+	if err := json.Unmarshal(merged, &out); err != nil {
+		return cur, err
+	}
+	return out, nil
 }
 
 // applySettings 把设置应用到 LLM 客户端（模型 + 参数 + 思考等级）。
@@ -1121,9 +1173,10 @@ func (s *Server) ApplyStoredSettings() {
 		return
 	}
 	v := s.web.store.getSettings()
-	// 思考等级以 config.json 为唯一真源（agent 启动时已把 cfg.ThinkingLevel
-	// 应用到 LLM 客户端）。这里不再用 webstore 里的旧值覆盖，否则此前存过的
-	// "auto" 会在每次启动时把用户设置的高等级打回 auto。
+	// 模型与思考等级以 config.json 为唯一真源（agent 启动时已把 cfg.Model /
+	// cfg.ThinkingLevel 应用到 LLM 客户端）。这里不再用 webstore 里的旧值覆盖，
+	// 否则 WebUI 存过的旧模型/旧等级会在每次启动时把 config.json 的设置打回去。
+	v.Model = ""
 	v.Thinking = ""
 	s.applySettings(v)
 }
