@@ -524,10 +524,23 @@
     });
   }
 
+  // 服务端把 @file:<abs> 展开成了「读取图片 /path」「读取文件 /path」指令（模型要靠它去读附件）。
+  // 这些指令对用户是噪音——附件已用缩略图展示，正文里把它们去掉。
+  // 只剥与服务端附件清单里路径完全一致的行，避免误删用户自己写的内容。
+  function stripAttachDirectives(text, atts) {
+    if (!text || !atts || !atts.length) return text;
+    const paths = atts.map((a) => a && a.path).filter(Boolean);
+    if (!paths.length) return text;
+    const drop = new Set();
+    paths.forEach((p) => { drop.add("读取图片 " + p); drop.add("读取文件 " + p); });
+    const kept = text.split("\n").filter((line) => !drop.has(line.trim()));
+    return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
   function addUserMsg(text, ts, attachments) {
     const wrap = document.createElement("div");
     wrap.className = "msg user";
-    wrap.__raw = text == null ? "" : String(text);
+    wrap.__raw = stripAttachDirectives(text == null ? "" : String(text), attachments);
     const atts = attachmentsHTML(attachments, (a) => attachURL(curConv, a.name));
     wrap.innerHTML = whoHtml("我", ts) + '<div class="body">' + atts + '</div>' +
       '<div class="msg-actions"><button class="act msg-copy" type="button">复制</button></div>';

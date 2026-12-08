@@ -407,6 +407,35 @@ func TestExpandFileRefs(t *testing.T) {
 	}
 }
 
+// 文件名带空格/括号时（上传附件的常见情形），@file: 引用必须解析出完整路径，
+// 否则缩略图会去请求半截名字（404），正文也残留半句路径。
+func TestFileRefsWithSpaces(t *testing.T) {
+	dir := t.TempDir()
+	full := filepath.Join(dir, "640 (1).jpg")
+	if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 正文 + 附件后缀（前端 send() 的拼接方式）
+	in := "看看这张图\n\n@file:" + full
+	want := "看看这张图\n\n读取图片 " + full
+	if got := expandFileRefs(in); got != want {
+		t.Fatalf("expandFileRefs = %q, want %q", got, want)
+	}
+	atts := attachmentsFromRefs(in)
+	if len(atts) != 1 || atts[0].Path != full || atts[0].Name != "640 (1).jpg" {
+		t.Fatalf("附件解析不正确: %+v", atts)
+	}
+	// 路径后还有正文时，正文不能被吞进路径
+	in2 := "@file:" + full + " 这是什么"
+	if got := expandFileRefs(in2); got != "读取图片 "+full+" 这是什么" {
+		t.Fatalf("带后续正文展开错误: %q", got)
+	}
+	// 不存在的路径退回旧语义（首段），不应 panic 或吞掉整行
+	if got := expandFileRefs("@file:/nope/a b.txt"); got != "读取文件 /nope/a b.txt" {
+		t.Fatalf("不存在的路径行为变化: %q", got)
+	}
+}
+
 // attachmentsFromRefs 应把 @file: 引用解析成附件清单（去重、取名）。
 func TestAttachmentsFromRefs(t *testing.T) {
 	if got := attachmentsFromRefs("没有@file:引用"); got != nil {

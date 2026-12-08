@@ -492,8 +492,11 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWebChat POST /web/api/chat {conversation_id,message} → 普通对话（不调用工具）
-// atFileRefRe 匹配用户输入里的 @file:<绝对路径>（WebUI 粘贴/拖入附件时自动附加）。
-var atFileRefRe = regexp.MustCompile(`@file:(\S+)`)
+// fileRefPrefix 是 WebUI 附加附件的引用标记：@file:<绝对路径>。
+// 不用正则 `@file:(\S+)` 匹配路径：上传的附件保留原始文件名，常带空格
+// （如 "640 (1).jpg"），\S+ 会在空格处截断成半截路径 —— 缩略图 404、
+// 正文残留半句路径。路径边界改由 scanFileRefs 按「磁盘上是否真实存在」判定。
+const fileRefPrefix = "@file:"
 
 // imageExtRe 图片扩展名（与 image_vision/read 工具识别的格式一致）。
 var imageExtRe = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|bmp|svg)$`)
@@ -505,20 +508,92 @@ var imageExtRe = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|bmp|svg)$`)
 // 图片单独用「读取图片」措辞：模型据此优先走视觉通道（read 的视觉附件 P-7，
 // 或 image_describe 工具），而不是把二进制当文本读出一堆乱码。
 func expandFileRefs(s string) string {
-	if !strings.Contains(s, "@file:") {
+	refs := scanFileRefs(s)
+	if len(refs) == 0 {
 		return s
 	}
-	return atFileRefRe.ReplaceAllStringFunc(s, func(m string) string {
-		p := strings.TrimPrefix(m, "@file:")
-		if imageExtRe.MatchString(p) {
-			return "读取图片 " + p
+	var b strings.Builder
+	last := 0
+	for _, r := range refs {
+		b.WriteString(s[last:r.start])
+		if imageExtRe.MatchString(r.path) {
+			b.WriteString("读取图片 " + r.path)
+		} else {
+			b.WriteString("读取文件 " + r.path)
 		}
-		return "读取文件 " + p
-	})
+		last = r.end
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
-// fileRefRe 匹配 @file:<绝对路径>（与 atFileRefRe 一致，供提取附件用）。
-var fileRefRe = atFileRefRe
+// fileRef 一处 @file:<path> 引用：s[start:end] 即 "@file:<path>" 原文片段。
+type fileRef struct {
+	start, end int
+	path       string
+}
+
+// scanFileRefs 扫描文本中的 @file:<path> 引用，支持含空格的文件名。
+//
+// 判定方式：从 "@file:" 起先贪心取到行尾（或下一个 @file: 之前，去掉尾部空白），
+// 再按空格由长到短回退，取第一个在磁盘上真实存在的路径；都不存在时退回第一段，
+// 保持对「正文里写了个不存在的路径」的宽松行为（仍按 \S+ 的老语义展开）。
+func scanFileRefs(s string) []fileRef {
+	var out []fileRef
+	i := 0
+	for i < len(s) {
+		j := strings.Index(s[i:], fileRefPrefix)
+		if j < 0 {
+			break
+		}
+		start := i + j
+		p := start + len(fileRefPrefix)
+		end := len(s)
+		if k := strings.IndexByte(s[p:], '\n'); k >= 0 {
+			end = p + k
+		}
+		if k := strings.Index(s[p:end], fileRefPrefix); k >= 0 {
+			end = p + k
+		}
+		line := strings.TrimRight(s[p:end], " \t\r")
+		ref := pickExistingPath(line)
+		if ref == "" {
+			i = p
+			continue
+		}
+		out = append(out, fileRef{start: start, end: p + len(ref), path: ref})
+		i = p + len(ref)
+	}
+	return out
+}
+
+// pickExistingPath 在一行候选文本里选出最可能是完整路径的前缀。
+// 从整行开始，按空格逐个回退，返回第一个 os.Stat 成功的候选；
+// 都不存在时返回第一段（与旧的 \S+ 行为一致）。
+func pickExistingPath(line string) string {
+	if line == "" {
+		return ""
+	}
+	cands := make([]string, 0, 8)
+	cands = append(cands, line)
+	for i := len(line) - 1; i > 0; i-- {
+		if line[i] == ' ' || line[i] == '\t' {
+			cands = append(cands, line[:i])
+		}
+	}
+	for _, c := range cands {
+		if c == "" {
+			continue
+		}
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	if f := strings.Fields(line); len(f) > 0 {
+		return f[0]
+	}
+	return line
+}
 
 // attachmentsFromRefs 从一段含 @file:<abs> 引用的文本里提取附件清单。
 // 与 expandFileRefs 对应：expand 负责把引用转成模型能读的自然语言指令，
@@ -530,8 +605,8 @@ func attachmentsFromRefs(s string) []messageAttachment {
 	}
 	var out []messageAttachment
 	seen := map[string]bool{}
-	for _, m := range atFileRefRe.FindAllStringSubmatch(s, -1) {
-		p := m[1]
+	for _, r := range scanFileRefs(s) {
+		p := r.path
 		// 必须是绝对路径（/tmp/a.png 或 C:\x\y.png），否则视为误匹配跳过
 		// （例：正文里写"@file:你的引用"不是附件）。Windows 盘符以字母冒号开头也放行。
 		if p == "" || seen[p] || !(p[0] == '/' || (len(p) >= 2 && p[1] == ':')) {
