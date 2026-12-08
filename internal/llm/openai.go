@@ -122,11 +122,34 @@ func (o *OpenAI) UserAgent() string {
 	return o.userAgent
 }
 
-// applyUA 把自定义 User-Agent 写入请求（未设置则不动，保留 Go 默认）。
-func (o *OpenAI) applyUA(req *http.Request) {
-	if o.userAgent != "" {
-		req.Header.Set("User-Agent", o.userAgent)
+// agentVersion 由主程序启动时经 SetVersion 注入，出站 AI 请求 UA 末尾附带该版本号，
+// 便于服务端分辨客户端 agent 版本。
+var agentVersion string
+
+// SetVersion 注入客户端版本号（如 v0.8.15），后续 AI 请求的 UA 末尾会追加它。
+func SetVersion(v string) {
+	agentVersion = strings.TrimSpace(v)
+}
+
+// defaultAgentName 未配置 user_agent 时使用的默认 UA 基线。
+const defaultAgentName = "MizarAgent"
+
+// displayUserAgent 组装实际发送的 User-Agent：
+// 配置了自定义 UA 则以其为基线，否则用 "MizarAgent"；末尾追加版本号（如需）。
+func (o *OpenAI) displayUserAgent() string {
+	ua := o.userAgent
+	if ua == "" {
+		ua = defaultAgentName
 	}
+	if agentVersion != "" {
+		ua = ua + " " + agentVersion
+	}
+	return ua
+}
+
+// applyUA 把 User-Agent 写入请求（默认 MizarAgent + 版本号，保证服务端可识别客户端）。
+func (o *OpenAI) applyUA(req *http.Request) {
+	req.Header.Set("User-Agent", o.displayUserAgent())
 }
 
 // applyParams 把运行时参数应用到请求（nil 字段不覆盖，保持默认）。

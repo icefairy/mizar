@@ -976,8 +976,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	st := s.web.store
 	switch r.Method {
 	case http.MethodGet:
+		set := st.getSettings()
+		// 思考等级以运行时 LLM 客户端的实际值为准（真源是 config.json），
+		// 避免 webstore 里的旧值让界面显示与实际不符。
+		if t, ok := s.agent.LLM.(interface{ ThinkingEnabled() string }); ok {
+			set.Thinking = t.ThinkingEnabled()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"settings": st.getSettings(),
+			"settings": set,
 			"model":    s.agent.Model(),
 		})
 	case http.MethodPost:
@@ -1000,6 +1006,16 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		st.saveSettings(v)
 		// 应用到 LLM 客户端
 		s.applySettings(v)
+		// 思考等级持久化到 config.json（TUI 与 WebUI 共用的唯一真源），
+		// 否则 WebUI 设置只在内存/webui.json 生效，重启或切到 TUI 就丢失。
+		if v.Thinking != "" {
+			if cfg, err := config.LoadForWrite(config.DefaultPath()); err == nil {
+				cfg.ThinkingLevel = v.Thinking
+				if err := config.Save(config.DefaultPath(), cfg); err != nil {
+					s.logf("WebUI 思考等级持久化失败: %v", err)
+				}
+			}
+		}
 		// 应用缓存命中率提示开关（进程级）
 		s.setCacheMissEnabled(v.ShowCacheMiss)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": v, "model": s.agent.Model()})
@@ -1062,7 +1078,12 @@ func (s *Server) ApplyStoredSettings() {
 	if s.web == nil {
 		return
 	}
-	s.applySettings(s.web.store.getSettings())
+	v := s.web.store.getSettings()
+	// 思考等级以 config.json 为唯一真源（agent 启动时已把 cfg.ThinkingLevel
+	// 应用到 LLM 客户端）。这里不再用 webstore 里的旧值覆盖，否则此前存过的
+	// "auto" 会在每次启动时把用户设置的高等级打回 auto。
+	v.Thinking = ""
+	s.applySettings(v)
 }
 
 // setCacheMissEnabled 设置缓存命中率下跌提示开关（进程级）。

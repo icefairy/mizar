@@ -1909,6 +1909,13 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 			if toggle, ok := m.agent.LLM.(interface{ ToggleThinking() string }); ok {
 				newLevel := toggle.ToggleThinking()
 				m.stats.ThinkingLevel = newLevel
+				// 持久化到 config.json，避免每次启动都回到默认 auto
+				if cfg, err := config.LoadForWrite(config.DefaultPath()); err == nil {
+					cfg.ThinkingLevel = newLevel
+					if err := config.Save(config.DefaultPath(), cfg); err != nil {
+						log.Printf("Ctrl+T 思考等级持久化失败: %v", err)
+					}
+				}
 				m.addChatLine(chatLine{role: "err", content: "思考等级已切换: " + newLevel, ts: time.Now()})
 			}
 			return nil
