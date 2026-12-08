@@ -8,8 +8,9 @@ import (
 // P0（2026-12-08）：SkillRelevant(task) 按本轮任务挑选技能段。原先以 RoleSystem
 // 注入在历史之前，出口 MergeSystemMessages 把它并进第一条 system——任务文本一变，
 // system 整条字节级改写，其后全部历史前缀缓存作废（注释声称"不破坏缓存"，实现相反）。
-// 修法：改为 KindSkill 的 user 消息追加在「历史之后、turnMsg 之前」，只有它自己
-// 一条失效。下面三个测试锁定新契约。
+// 修法：改为 KindSkill 的 user 消息追加在 turn **之后**（对齐 DS Harness「动态内容
+// 追加到 turn 之后」），这样前缀可稳定延伸到整条 turn，只有技能自己一条失效。
+// 下面三个测试锁定新契约。
 
 func TestSkillRelevantNotInSystem(t *testing.T) {
 	a := New(&scriptLLM{fn: func(msgs []Message) (string, error) {
@@ -29,8 +30,9 @@ func TestSkillRelevantNotInSystem(t *testing.T) {
 	}
 }
 
-// 核心回归：两轮任务不同 → 技能内容不同，但「system + 历史」前缀逐字节相同，
-// 只有 KindSkill 那一条内容变了。这是缓存命中率不再断崖的保证。
+// 核心回归：技能消息追加在 turn 之后，两轮任务不同 → 技能内容不同，但
+// 「system + 历史」前缀（turn 之前）逐字节相同，且技能只在 turn 之后失效，
+// 前缀可稳定延伸到整条 turn。这是缓存命中率不再断崖的保证。
 func TestSkillChangeKeepsHistoryPrefixStable(t *testing.T) {
 	var runs [][]Message
 	llm := &scriptLLM{fn: func(msgs []Message) (string, error) {
@@ -73,10 +75,27 @@ func TestSkillChangeKeepsHistoryPrefixStable(t *testing.T) {
 		t.Errorf("技能消息角色 = %s，应为 user（system 会破坏前缀）", runs[0][i0].Role)
 	}
 	if i0 != i1 {
-		t.Errorf("技能消息位置漂移: %d → %d（应固定在历史之后、turnMsg 之前）", i0, i1)
+		t.Errorf("技能消息位置漂移: %d → %d（应固定在 turn 之后）", i0, i1)
 	}
-	// 技能消息之前的一切逐字节相同（system + 历史前缀稳定）。
-	for i := 0; i < i0; i++ {
+	// turn 索引（本轮 user 消息，内容 = 任务文本）。
+	findTurn := func(msgs []Message) int {
+		for i, m := range msgs {
+			if m.Content == "任务A" || m.Content == "任务B" {
+				return i
+			}
+		}
+		return -1
+	}
+	t0, t1 := findTurn(runs[0]), findTurn(runs[1])
+	if t0 < 0 || t1 < 0 {
+		t.Fatalf("找不到 turn 消息: %d / %d", t0, t1)
+	}
+	// 位置纪律：技能必须在 turn 之后（这样前缀能延伸复用整条 turn）。
+	if i0 <= t0 || i1 <= t1 {
+		t.Errorf("技能应在 turn 之后: turnIdx=%d skillIdx=%d", t0, i0)
+	}
+	// turn 之前的一切逐字节相同（system + 历史前缀稳定）。
+	for i := 0; i < t0; i++ {
 		if runs[0][i].Role != runs[1][i].Role || runs[0][i].Content != runs[1][i].Content {
 			t.Fatalf("第 %d 条前缀变化（缓存会失效）：\n第一轮 %.80q\n第二轮 %.80q",
 				i, runs[0][i].Content, runs[1][i].Content)
@@ -85,19 +104,9 @@ func TestSkillChangeKeepsHistoryPrefixStable(t *testing.T) {
 	if !strings.Contains(runs[0][i0].Content, "任务A") || !strings.Contains(runs[1][i1].Content, "任务B") {
 		t.Errorf("技能内容未按任务更新: %q / %q", runs[0][i0].Content, runs[1][i1].Content)
 	}
-	// 技能消息必须在最后一条之前（turnMsg 在它之后）。
-	if i0 >= len(runs[0])-1 || i1 >= len(runs[1])-1 {
-		t.Error("技能消息应在 turnMsg 之前")
-	}
-	// 位置纪律：技能必须在历史之后（历史末条是"固定历史回复"）。
-	histTail := -1
-	for i, m := range runs[0] {
-		if m.Content == "固定历史回复" {
-			histTail = i
-		}
-	}
-	if histTail < 0 || i0 <= histTail {
-		t.Errorf("技能消息应在历史之后: histTail=%d skillIdx=%d", histTail, i0)
+	// 技能应是最后一条（turn 之后）。
+	if i0 != len(runs[0])-1 {
+		t.Errorf("技能应为最后一条, got idx=%d len=%d", i0, len(runs[0]))
 	}
 }
 

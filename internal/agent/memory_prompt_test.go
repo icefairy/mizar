@@ -33,8 +33,9 @@ func TestSetMemoryPromptKeepsSystemCache(t *testing.T) {
 	}
 }
 
-// 核心回归：memory 内容变化后，前一轮与本轮的「system + 历史」前缀逐字节相同，
-// 只有 memory 消息这一条的内容变了——这正是缓存命中率不再断崖的保证。
+// 核心回归：memory 消息追加在 turn 之后。相同历史 + 相同任务下，memory 内容变化后，
+// 「system + 历史 + 本轮 turn」前缀逐字节相同，只有 memory 这一条内容变——这是缓存
+// 命中率不再断崖的保证（前缀可稳定延伸到整条 turn）。
 func TestMemoryChangeKeepsHistoryPrefixStable(t *testing.T) {
 	var runs [][]Message
 	llm := &scriptLLM{fn: func(msgs []Message) (string, error) {
@@ -44,42 +45,54 @@ func TestMemoryChangeKeepsHistoryPrefixStable(t *testing.T) {
 	a := New(llm, testManager(t))
 	a.Hooks = NewHooks()
 	a.SetMemoryPrompt("【记忆快照 v1】用户偏好结论先行")
-	// 两轮保持完全相同的历史，只改 memory（模拟 memory 工具写入一条新事实）。
-	// 注意：不能把第一轮消息塞回 Initial——历史长度变了，memory 的绝对下标
-	// 自然后移，那是正常的；要验的是「相同历史下 memory 变化不影响前面前缀」。
+	// 两轮保持完全相同的历史 + 相同任务，只改 memory（模拟 memory 工具写入一条新事实）。
 	a.Initial = []Message{
 		{Role: RoleUser, Content: "固定历史问题"},
 		{Role: RoleAssistant, Content: "固定历史回复"},
 	}
 
-	if _, err := a.Run("第一轮"); err != nil {
+	if _, err := a.Run("同一任务"); err != nil {
 		t.Fatal(err)
 	}
 	a.SetMemoryPrompt("【记忆快照 v2】用户偏好结论先行 + 新增：用中文")
-	if _, err := a.Run("第二轮"); err != nil {
+	if _, err := a.Run("同一任务"); err != nil {
 		t.Fatal(err)
 	}
 	if len(runs) != 2 {
 		t.Fatalf("捕获请求数 = %d，应为 2", len(runs))
 	}
 
-	// 找两轮里的 memory 消息下标，验证它前面的一切逐字节相同
-	findMem := func(msgs []Message) int {
+	findKind := func(msgs []Message, kind string) int {
 		for i, m := range msgs {
-			if m.Kind == KindMemory {
+			if m.Kind == kind {
 				return i
 			}
 		}
 		return -1
 	}
-	i0, i1 := findMem(runs[0]), findMem(runs[1])
+	i0, i1 := findKind(runs[0], KindMemory), findKind(runs[1], KindMemory)
 	if i0 < 0 || i1 < 0 {
 		t.Fatalf("两轮都应有 memory 消息，got %d / %d", i0, i1)
 	}
 	if i0 != i1 {
-		t.Errorf("memory 消息位置漂移: %d → %d（应固定在历史之后、本轮 user 之前）", i0, i1)
+		t.Errorf("memory 消息位置漂移: %d → %d（应固定在 turn 之后）", i0, i1)
 	}
-	for i := 0; i < i0; i++ {
+	// turn 索引（内容 = 任务文本）。
+	t0 := -1
+	for i, m := range runs[0] {
+		if m.Content == "同一任务" {
+			t0 = i
+		}
+	}
+	if t0 < 0 {
+		t.Fatal("找不到 turn 消息")
+	}
+	// memory 必须在 turn 之后（前缀延伸复用整条 turn）。
+	if i0 <= t0 {
+		t.Errorf("memory 应在 turn 之后: turnIdx=%d memIdx=%d", t0, i0)
+	}
+	// turn（含）之前的一切逐字节相同（system + 历史 + turn 前缀稳定）。
+	for i := 0; i <= t0; i++ {
 		if runs[0][i].Role != runs[1][i].Role || runs[0][i].Content != runs[1][i].Content {
 			t.Fatalf("第 %d 条前缀变化（缓存会失效）：\n第一轮 %.80q\n第二轮 %.80q",
 				i, runs[0][i].Content, runs[1][i].Content)
@@ -88,9 +101,9 @@ func TestMemoryChangeKeepsHistoryPrefixStable(t *testing.T) {
 	if !strings.Contains(runs[0][i0].Content, "v1") || !strings.Contains(runs[1][i1].Content, "v2") {
 		t.Errorf("memory 内容未更新: %q / %q", runs[0][i0].Content, runs[1][i1].Content)
 	}
-	// memory 消息必须是本轮最后一条之前（turnMsg 在它之后）
-	if i0 >= len(runs[0])-1 || i1 >= len(runs[1])-1 {
-		t.Error("memory 消息应在 turnMsg 之前")
+	// memory 应是最后一条（turn 之后）。
+	if i0 != len(runs[0])-1 {
+		t.Errorf("memory 应为最后一条, got idx=%d len=%d", i0, len(runs[0]))
 	}
 }
 

@@ -870,13 +870,14 @@ func main() {
 	if wd == "" {
 		wd, _ = os.Getwd()
 	}
-	// 技能注入：默认索引模式（缓存友好，正文 read 按需加载）；配置 full = 全量正文
+	// 技能注入：默认索引模式（缓存友好，正文 read 按需加载）；配置 full = 全量正文。
 	// CurrentProject：项目技能（project-<目录名>）只对当前项目注入，防止把
 	// 其它项目的项目技能带进新会话（模型读到会误认工作目录）。
+	// config 读取失败也回退 index（不再回退 full，避免几十个技能全量塞进 system）。
 	skOpt := skills.RelevanceOptions{CurrentProject: filepath.Base(wd)}
 	skMode := "index"
 	skPrompt := ""
-	if cfg, err := config.Load(config.DefaultPath()); err == nil && cfg.SkillInjectIsIndex() {
+	if cfg, err := config.Load(config.DefaultPath()); err != nil || cfg.SkillInjectIsIndex() {
 		// 系统提示只放「常驻技能（always:true）+ 当前项目技能」——刻意不放全部：
 		// 技能会随项目数量增长，全量注入会把上下文吃光；开局也没有任务文本，
 		// 按名字序猜前 N 条只会引入无关条目。
@@ -3214,12 +3215,13 @@ func renderSkillsPrompt(skm *skills.Manager, mode string) string {
 	return skm.RenderIndex()
 }
 
-// cfgSkillMode 返回技能注入模式（index 默认 / full）。
+// cfgSkillMode 返回技能注入模式（默认 index，缓存友好；仅显式 full 才全量正文）。
+// config 读取失败也回退 index——全量正文会把所有技能塞进 system，且随技能增删抖动前缀。
 func cfgSkillMode() string {
-	if cfg, err := config.Load(config.DefaultPath()); err == nil && cfg.SkillInjectIsIndex() {
-		return "index"
+	if cfg, err := config.Load(config.DefaultPath()); err == nil && !cfg.SkillInjectIsIndex() {
+		return "full"
 	}
-	return "full"
+	return "index"
 }
 
 // truncateStr 按字符数截断（多字节安全）。

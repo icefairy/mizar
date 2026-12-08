@@ -84,8 +84,10 @@ func TestHumanDuration(t *testing.T) {
 	}
 }
 
-// TestRunInjectsTimeContext 验证 Run 每轮都注入当前时间，且长间隔时追加时间提示。
-func TestRunInjectsTimeContext(t *testing.T) {
+// TestRunNoClientClockInjection 验证 Run 不再在客户端注入时钟/时间提示。
+// 2026-12-08 起时间感知交给上游璇玑网关 InjectTimeLine（注入到最后一条 user，不进历史前缀）；
+// 客户端挂「当前实时时间」会在每轮 turn 尾部塞入逐秒变化内容，破坏 turn 前缀复用。
+func TestRunNoClientClockInjection(t *testing.T) {
 	var got []Message
 	llm := &scriptLLM{fn: func(msgs []Message) (string, error) {
 		got = append([]Message(nil), msgs...)
@@ -94,12 +96,7 @@ func TestRunInjectsTimeContext(t *testing.T) {
 	a := New(llm, testManager(t))
 	a.Hooks = NewHooks()
 
-	old := TimeNow
-	defer func() { TimeNow = old }()
 	now := time.Date(2026, 10, 21, 15, 0, 0, 0, time.Local)
-	TimeNow = func() time.Time { return now }
-
-	// 历史最后一条在 2 天前
 	a.Initial = []Message{
 		{Role: RoleUser, Content: "之前的问题", Timestamp: now.Add(-48 * time.Hour).Format(time.RFC3339)},
 		{Role: RoleAssistant, Content: "之前的回答", Timestamp: now.Add(-48 * time.Hour).Format(time.RFC3339)},
@@ -107,45 +104,22 @@ func TestRunInjectsTimeContext(t *testing.T) {
 	if _, err := a.Run("继续"); err != nil {
 		t.Fatal(err)
 	}
-
-	var hasTimeCtx, hasGapNotice bool
-	for _, m := range got {
-		if strings.Contains(m.Content, "当前实时时间") {
-			hasTimeCtx = true
-		}
-		if strings.Contains(m.Content, "【时间提示】") {
-			hasGapNotice = true
+	for i, m := range got {
+		if strings.Contains(m.Content, "当前实时时间") || strings.Contains(m.Content, "【时间提示】") {
+			t.Fatalf("客户端不应再注入时钟/时间提示（交给网关），第 %d 条: %q", i, m.Content)
 		}
 	}
-	if !hasTimeCtx {
-		t.Fatalf("缺少当前时间注入: %+v", got)
-	}
-	// 【时间提示】已移除（2026-12-08）：上游璇玑网关自带时间感知注入（InjectTimeLine），
-	// 客户端再插一条既冗余、又会随"距上次多久"变化改写历史前缀、作废整段缓存。
-	if hasGapNotice {
-		t.Fatalf("不应再有客户端【时间提示】注入(交给网关): %+v", got)
-	}
-	// 时间戳必须只出现在最后一条（本轮 user 消息尾部）——放进 system 或历史之前
-	// 会把它之后所有 token 的前缀缓存作废，等于每轮全量重算。
-	// 移除时间提示后：system + 2 历史 + turnMsg = 4 条（原来含时间提示是 5 条）。
+	// system + 2 历史 + turn = 4 条；turn 必须是纯任务文本
 	if len(got) < 4 {
 		t.Fatalf("消息数异常: %d", len(got))
 	}
-	for i, m := range got[:len(got)-1] {
-		if strings.Contains(m.Content, "当前实时时间") {
-			t.Fatalf("时间戳出现在第 %d 条（%s），必须在最后一条 user 消息里: %q", i, m.Role, m.Content[:80])
-		}
-	}
-	if !strings.Contains(got[len(got)-1].Content, "当前实时时间") {
-		t.Fatalf("最后一条不是带时间的 user 消息: %q", got[len(got)-1].Content)
-	}
-	if got[len(got)-1].Role != RoleUser {
-		t.Fatalf("带时间的消息角色 = %s，应为 user", got[len(got)-1].Role)
+	last := got[len(got)-1]
+	if last.Role != RoleUser || last.Content != "继续" {
+		t.Fatalf("最后一条应为本轮纯任务 user 消息，got role=%s content=%q", last.Role, last.Content)
 	}
 }
 
-// 前缀缓存不变式：两轮之间（除最后一条 user 消息外）消息必须逐字节相同。
-// 时间戳每秒都变，只要它漏进 system/历史，缓存命中率就归零。
+// 前缀缓存不变式：无客户端时钟后，两轮之间「system + 历史 + 上一轮 turn」必须逐字节相同。
 func TestRunKeepsCacheablePrefixStable(t *testing.T) {
 	var runs [][]Message
 	llm := &scriptLLM{fn: func(msgs []Message) (string, error) {
@@ -155,36 +129,23 @@ func TestRunKeepsCacheablePrefixStable(t *testing.T) {
 	a := New(llm, testManager(t))
 	a.Hooks = NewHooks()
 
-	old := TimeNow
-	defer func() { TimeNow = old }()
-	oldTS := nowTimestamp
-	defer func() { nowTimestamp = oldTS }()
-	t1 := time.Date(2026, 11, 18, 10, 0, 0, 0, time.Local)
-	TimeNow = func() time.Time { return t1 }
-	nowTimestamp = func() string { return t1.Format(time.RFC3339) }
-
 	if _, err := a.Run("第一轮"); err != nil {
 		t.Fatal(err)
 	}
-	// 模拟第二轮：把上一轮结果塞回历史，时间前进 1 分钟
-	if len(runs) == 0 {
-		t.Fatal("没有捕获到 LLM 请求")
-	}
+	// 模拟第二轮：上一轮 turn + reply 进入历史
 	a.Initial = []Message{
 		{Role: RoleUser, Content: "第一轮"},
 		{Role: RoleAssistant, Content: "ok"},
 	}
-	TimeNow = func() time.Time { return t1.Add(time.Minute) }
-	nowTimestamp = func() string { return t1.Add(time.Minute).Format(time.RFC3339) }
 	if _, err := a.Run("第二轮"); err != nil {
 		t.Fatal(err)
 	}
 	if len(runs) != 2 {
 		t.Fatalf("捕获请求数 = %d，应为 2", len(runs))
 	}
-	// 第二轮的「system + 历史」前缀必须与第一轮完全一致，逐条比对
-	n := len(runs[0]) - 1 // 去掉第一轮最后那条带时间的 user 消息
-	for i := 0; i < n; i++ {
+	// 第一轮请求：[system, turn"第一轮"]；第二轮：[system, user"第一轮", assistant"ok", turn"第二轮"]。
+	// 第一轮请求整体应作为第二轮请求的前缀，逐条比对。
+	for i := 0; i < len(runs[0]); i++ {
 		if i >= len(runs[1]) {
 			t.Fatalf("第二轮消息数偏少: %d vs %d", len(runs[1]), len(runs[0]))
 		}
@@ -193,11 +154,8 @@ func TestRunKeepsCacheablePrefixStable(t *testing.T) {
 				i, runs[0][i].Content, runs[1][i].Content)
 		}
 	}
-	// 时间戳各不相同，且都在尾部
-	last0 := runs[0][len(runs[0])-1].Content
-	last1 := runs[1][len(runs[1])-1].Content
-	if !strings.Contains(last0, "10:00:00") || !strings.Contains(last1, "10:01:00") {
-		t.Fatalf("尾部时间不对：%q / %q", last0, last1)
+	if got := runs[1][len(runs[1])-1].Content; got != "第二轮" {
+		t.Fatalf("第二轮末条应为本轮纯任务文本, got %q", got)
 	}
 }
 

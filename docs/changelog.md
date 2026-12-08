@@ -5,6 +5,26 @@
 > 内置浏览器驱动 `browser_use`、Windows 桌面自动化 `pc_use`、TUI 拖选复制走 tcell 剪贴板、
 > Web 静态资源 ETag、思考参数按 ThinkingStyle 分离等。
 
+## [未发布] — 2026-12-08 缓存命中优化（二期）：移除客户端时钟 + skill/mem 移 turn 后 + 技能默认 index
+
+### ⚡ 缓存优化
+
+- **移除客户端时钟注入**：原先每轮在本轮 user（turn）尾部挂「当前实时时间」（精确到秒），
+  但调用方持久化进历史的是**原始 input（不含时钟）**——下一轮历史里的 turn 与当初发出的
+  字节不同，前缀在 turn 正文末尾即断裂，整条 turn 后续（时钟 + 工具交换 + 回复）失去复用。
+  时间感知本已由上游璇玑网关 `InjectTimeLine` 注入到最后一条 user（不进历史前缀），
+  客户端这条既冗余又伤缓存，直接移除（turn = 纯任务文本）。
+- **skill/memory 移到 turn 之后**：`KindSkill`/`KindMemory` 原插在「历史之后、turn 之前」，
+  每轮随任务/记忆变化 → 下一轮前缀在历史末尾即断，整条 turn（用户问题全文）失去复用。
+  改为追加在 **turn 之后**（对齐 DS Harness「动态内容追加到 turn 之后」），
+  前缀可稳定延伸到整条 turn，只有技能/记忆自己一条失效。
+- **技能默认 index**：`cfgSkillMode`/启动加载在 config 读取失败时回退 full 全量正文，
+  改为一律默认 index（仅显式 `full` 才全量）——避免几十个技能全量塞进 system 且随增删抖动前缀。
+  （`SkillInjectIsIndex()` 本就默认 index，本次补齐失败回退分支。）
+- **测试**：`message_time_test.go` 改为锁定「不再注入时钟」；`skill_relevant_test.go` /
+  `memory_prompt_test.go` 改为锁定「skill/mem 在 turn 之后 + turn 之前前缀稳定」。
+  `go build ./...` 通过。
+
 ## [未发布] — 2026-12-08 缓存命中优化：技能注入/压缩请求/时间提示三处前缀断崖修复
 
 ### ⚡ 缓存优化

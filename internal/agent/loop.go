@@ -677,63 +677,38 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	msgs := []Message{
 		{Role: RoleSystem, Content: a.SystemPrompt()},
 	}
-	// 时间感知：历史消息可能隔了几天（用户随时回来继续）。
-	// ① 每轮都告知当前实时时间，避免模型用旧上下文推断“现在”；
-	// ② 距上一条消息超过阈值时插一条时间提示，显式打破“上下文连贯”的错觉。
+	// 时间感知：交给上游璇玑网关（InjectTimeLine → 最后一条 user）。
+	// 客户端不再挂「当前实时时间」——它精确到秒、每轮都变，挂在本轮 user（turn）
+	// 尾部会让下一轮历史里的同一条 turn 与当初发出的字节不同，破坏前缀复用；
+	// 放进 system/历史之前更糟，会作废其后整段前缀缓存（vLLM APC / DeepSeek
+	// context cache 都按最长公共前缀算）。网关注入发生在最后一条 user 上，不影响历史前缀。
 	//
-	// 位置是性能红线：时间戳精确到秒、每轮都变。放进 system（或历史之前任何位置）
-	// 会把它后面所有 token 的 KV 前缀缓存全部作废——system 十几 KB + 整段历史每轮
-	// 重算，前缀缓存命中率归零（vLLM APC / DeepSeek context cache 都按最长公共前缀算）。
-	// 所以时间只挂在「本轮 user 消息的尾部」：system 与历史逐字节不变，缓存才能命中。
-	clock := TimeContext(nowTimestamp())
-	// P2 缓存修复：原「【时间提示】」（隔天回来时插入，内容随间隔变化）已彻底移除。
-	// 上游璇玑网关自带时间感知（InjectTimeLine → 最后一条 user），无需客户端再注入；
-	// 它原先放在历史之前会字节级改写其后整段历史前缀 → 缓存作废。
-	// P0 缓存修复：SkillRelevant(task) 原以 RoleSystem 注入在历史之前，会被
-	// MergeSystemMessages 合并进第一条 system，任务一变就换掉整条前缀 → 缓存断崖。
-	// 改为 KindSkill 的 user 消息追加到历史之后（见下方 histEnd），只有它自己一条失效。
 	// histStart/histEnd 标出「会话历史」在 msgs 中的区间（msgs[histStart:histEnd]）。
-	// 前缀（system/技能）不可压缩；后缀（本轮 user + 工具交换）由调用方
+	// 前缀（system）不可压缩；后缀（本轮 user + 技能/记忆 + 工具交换）由调用方
 	// 在 Run 返回后追加进 Initial，压缩范围必须避开它——否则压缩成果回写 Initial
 	// 后调用方又追加一遍，越压越大（详见 CompactSegment）。
 	histStart := len(msgs)
 	msgs = append(msgs, a.Initial...)
-	// 注意：这里**不做** system 合并。内部序列保留多条 system（主提示词/时间上下文/
-	// 技能/压缩摘要），因为 Hook 注入、时间提示位置等语义都依赖它们各自独立存在。
+	// 注意：这里**不做** system 合并。内部序列保留多条 system（主提示词/压缩摘要），
 	// 合并发生在出口——llm.encodeMessagesWithImages 里统一收口，保证真正发出去的
 	// 请求「有且仅有一条 system 且在第一条」（严格 vLLM 的硬约束）。
 	histEnd := len(msgs)
-	// P0 缓存修复（真 bug）：按任务相关性注入的技能原以 RoleSystem 放在历史之前，
-	// 出口 MergeSystemMessages 会把它并进第一条 system——任务文本一变，system 整条
-	// 重写，其后全部历史缓存作废（注释声称"不破坏缓存"但实现恰恰相反）。
-	// 改为 KindSkill 的 user 消息追加到历史之后：内容随任务变，只有它自己一条失效。
+	// 本轮 user（turn）先追加：它最稳定，下一轮一定进入历史并参与前缀复用。
+	turnMsg := Message{Role: RoleUser, Content: strings.TrimSpace(task)}
+	msgs = append(msgs, turnMsg)
+	// 按任务相关性注入的技能 + 结构化记忆：都追加在 turn **之后**（对齐 DS Harness
+	// 「动态内容追加到 turn 之后、只失效自己」的纪律）。二者每轮随任务/记忆内容变化，
+	// 若插在 turn 之前（历史之后），下一轮历史里 turn 就不再处于当初发出的位置，
+	// 前缀在历史末尾即断裂，整条 turn（用户问题全文）失去复用；放到 turn 之后，
+	// 前缀可一直延伸复用整条 turn。二者不进 Initial，不会逐轮累积。
 	if a.SkillRelevant != nil {
 		if rel := strings.TrimSpace(a.SkillRelevant(task)); rel != "" {
 			msgs = append(msgs, Message{Role: RoleUser, Kind: KindSkill, Content: rel})
 		}
 	}
-	// 结构化长期记忆（C-7，2026-12-07 P1 缓存优化）：以独立 user 消息追加在
-	// 「会话历史之后、本轮 user 之前」，而不是拼进 system。
-	//
-	// 为什么是这个位置：prompt cache 按最长公共前缀算。memory 写入频繁（每次写入
-	// 内容都变），放 system 会字节级改写整条前缀、作废其后全部历史的缓存；
-	// 放在历史之后则只有它自己这一条失效，前面的 system + 长历史逐字节稳定。
-	// 对齐 DS Harness 的「变更追加到历史尾部」范式。
-	// 放在 turnMsg 之前（而非之后）是因为时间戳挂 turnMsg 尾部，memory 在它前面
-	// 才能被算进「本轮请求前缀」参与缓存；且 memory 不进 Initial，不会逐轮累积。
 	if mem := strings.TrimSpace(a.MemoryPrompt); mem != "" {
 		msgs = append(msgs, Message{Role: RoleUser, Kind: KindMemory, Content: mem})
 	}
-	turnMsg := Message{Role: RoleUser, Content: task}
-	if clock != "" {
-		// 时间挂在正文尾部（同一轮内是最后一段），保证前面每个字节都能命中前缀缓存。
-		if t := strings.TrimSpace(task); t != "" {
-			turnMsg.Content = t + "\n\n" + clock
-		} else {
-			turnMsg.Content = clock
-		}
-	}
-	msgs = append(msgs, turnMsg)
 	// 子代理对话留档：Run 返回前把本次消息流交给调用方（delegate continue 用）。
 	// 注意 defer 捕获的是变量 msgs 本身——后续 msgs = fin.Msgs 的重赋值它能看见。
 	if a.OnTranscript != nil {
