@@ -465,28 +465,137 @@
   }
 
   // ---------- 图片放大预览（lightbox）----------
-  // 用一个全局遮罩层，点击消息里的图片缩略图时放大查看，点遮罩/X/Esc 关闭。
+  // 全屏遮罩 + 可滚动缩放：滚轮/双指以指针位置为锚点缩放，按住拖动平移，
+  // 双击在「适应窗口」与 2× 之间切换，点背景/X/Esc 关闭。
+  // 缩略图本身的 <img> 由 CSS 固定成 96×96 小图，点开才加载原图。
   let lightbox = null;
+  let lbView = { scale: 1, x: 0, y: 0 };
+  function lbApply() {
+    if (!lightbox) return;
+    const img = lightbox.querySelector(".lightbox-img");
+    img.style.transform = "translate(" + lbView.x + "px," + lbView.y + "px) scale(" + lbView.scale + ")";
+  }
+  function lbReset() {
+    lbView = { scale: 1, x: 0, y: 0 };
+    lbApply();
+  }
+  // 以屏幕坐标 (cx,cy) 为锚点缩放 factor 倍：锚点下的像素保持不动。
+  function lbZoomAt(cx, cy, factor) {
+    if (!lightbox) return;
+    const stage = lightbox.querySelector(".lightbox-stage");
+    const s0 = lbView.scale;
+    const s1 = Math.min(12, Math.max(0.2, s0 * factor));
+    if (Math.abs(s1 - s0) < 1e-4) return;
+    const r = stage.getBoundingClientRect();
+    const px = cx - (r.left + r.width / 2) - lbView.x;
+    const py = cy - (r.top + r.height / 2) - lbView.y;
+    const k = s1 / s0;
+    lbView.x -= px * (k - 1);
+    lbView.y -= py * (k - 1);
+    lbView.scale = s1;
+    lbApply();
+  }
   function ensureLightbox() {
     if (lightbox) return lightbox;
     lightbox = document.createElement("div");
     lightbox.className = "lightbox hidden";
     lightbox.innerHTML =
-      '<img class="lightbox-img" alt="">' +
+      '<div class="lightbox-stage"><img class="lightbox-img" alt="" draggable="false"></div>' +
       '<button class="lightbox-close" type="button" title="关闭">✕</button>' +
-      '<div class="lightbox-cap"></div>';
+      '<div class="lightbox-cap"></div>' +
+      '<div class="lightbox-tip">滚轮 / 双指缩放 · 拖动平移 · 双击还原 · Esc 关闭</div>';
     document.body.appendChild(lightbox);
-    lightbox.addEventListener("click", (e) => {
-      if (e.target === lightbox || e.target.classList.contains("lightbox-close")) closeLightbox();
+    const stage = lightbox.querySelector(".lightbox-stage");
+    const img = lightbox.querySelector(".lightbox-img");
+
+    // 点遮罩空白处或 ✕ 关闭；点图片本身不关闭（方便拖动查看）。
+    // 注意：拖动用了 setPointerCapture，之后的 click 事件 target 会变成 stage，
+    // 光判 target 会把「拖一下图」误当成「点空白」直接关掉——所以要同时看
+    // 按下时的真实目标与位移。
+    let press = null;
+    stage.addEventListener("click", (e) => {
+      if (!press) return;
+      const moved = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+      if (press.target === stage && moved < 6) closeLightbox();
     });
+    lightbox.querySelector(".lightbox-close").addEventListener("click", () => closeLightbox());
+
+    stage.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      lbZoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.18 : 1 / 1.18);
+    }, { passive: false });
+
+    // 双击挂在 stage 上：拖动用的 pointer capture 会把后续事件 target 变成 stage，
+    // 挂在 img 上时经常收不到。
+    stage.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      if (lbView.scale > 1.01) {
+        lbReset();                        // 已放大 → 回到适应窗口
+      } else {
+        lbView = { scale: 1, x: 0, y: 0 };
+        lbZoomAt(e.clientX, e.clientY, 2); // 适应窗口 → 以双击点放大 2×
+      }
+    });
+
+    // 拖动平移 + 双指缩放（Pointer Events 统一鼠标/触摸/触控笔）
+    const pointers = new Map();
+    let lastPinch = 0;
+    const pinchDist = () => {
+      const v = Array.from(pointers.values());
+      return Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y);
+    };
+    const pinchMid = () => {
+      const v = Array.from(pointers.values());
+      return { x: (v[0].x + v[1].x) / 2, y: (v[0].y + v[1].y) / 2 };
+    };
+    stage.addEventListener("pointerdown", (e) => {
+      press = { target: e.target, x: e.clientX, y: e.clientY };
+      stage.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, {
+        x: e.clientX, y: e.clientY, dx0: e.clientX, dy0: e.clientY, ox: lbView.x, oy: lbView.y,
+      });
+      if (pointers.size === 1) stage.classList.add("grabbing");
+      lastPinch = pointers.size === 2 ? pinchDist() : 0;
+    });
+    stage.addEventListener("pointermove", (e) => {
+      const p = pointers.get(e.pointerId);
+      if (!p) return;
+      p.x = e.clientX; p.y = e.clientY;
+      if (pointers.size === 1) {
+        // 单指/鼠标：平移
+        lbView.x = p.ox + (p.x - p.dx0);
+        lbView.y = p.oy + (p.y - p.dy0);
+        lbApply();
+      } else if (pointers.size === 2) {
+        const d = pinchDist();
+        if (lastPinch > 0 && d > 0) {
+          const m = pinchMid();
+          lbZoomAt(m.x, m.y, d / lastPinch);
+        }
+        lastPinch = d;
+      }
+    });
+    const lbEnd = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) lastPinch = 0;
+      if (pointers.size === 0) stage.classList.remove("grabbing");
+    };
+    stage.addEventListener("pointerup", lbEnd);
+    stage.addEventListener("pointercancel", lbEnd);
     lightbox.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLightbox(); });
     return lightbox;
   }
   function openLightbox(src, name) {
     const lb = ensureLightbox();
-    lb.querySelector(".lightbox-img").src = src;
+    const img = lb.querySelector(".lightbox-img");
+    // 原图可能几十 MB：先占个位，避免遮罩里一片空白让人以为没打开
+    img.classList.add("loading");
+    img.addEventListener("load", () => img.classList.remove("loading"), { once: true });
+    img.src = src;
     lb.querySelector(".lightbox-cap").textContent = name || "";
+    lbReset();
     lb.classList.remove("hidden");
+    document.body.classList.add("lb-open");
     lb.tabIndex = 0;
     lb.focus();
   }
@@ -494,24 +603,23 @@
     if (!lightbox) return;
     lightbox.classList.add("hidden");
     lightbox.querySelector(".lightbox-img").removeAttribute("src");
+    lbReset();
+    document.body.classList.remove("lb-open");
   }
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && lightbox && !lightbox.classList.contains("hidden")) closeLightbox();
   });
   // 附件 → 缩略图 HTML。图片显示小图（<img>），其余显示 📄 图标。
   // thumbUrl 是带 inline=1 的可预览下载链接（附件落盘于当前会话工作空间）。
-  // urlFn(a) 可返回字符串（缩略图与原图同址），或返回 {thumb, full}：
-  // 缩略图走服务端 ?thumb=（大图不塞进 <img>），点开时才下载原图。
-  function attachmentsHTML(atts, urlFn) {
+  // 缩略图 <img> 由 CSS 固定成 96×96，点开走 lightbox（全屏遮罩、可缩放平移）。
+  function attachmentsHTML(atts, thumbUrl) {
     if (!atts || !atts.length) return "";
     const items = atts.map((a) => {
       const nm = a.name || "";
-      const u = urlFn ? urlFn(a) : "";
-      const src = (u && typeof u === "object") ? (u.thumb || u.full || "") : (u || "");
-      const full = (u && typeof u === "object") ? (u.full || src) : src;
+      const src = thumbUrl ? thumbUrl(a) : "";
       if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(nm) && src) {
-        return '<span class="msg-att"><img class="att-thumb" src="' + esc(src) + '" data-full="' + esc(full) +
-          '" alt="' + esc(nm) + '" title="' + esc(nm) + '" loading="lazy"></span>';
+        return '<span class="msg-att"><img class="att-thumb" src="' + esc(src) + '" alt="' + esc(nm) +
+          '" title="' + esc(nm) + '" loading="lazy"></span>';
       }
       return '<span class="msg-att file"><span class="att-ico">📄</span><span class="att-name">' + esc(nm) + '</span></span>';
     });
@@ -523,7 +631,7 @@
     wrap.querySelectorAll("img.att-thumb").forEach((img) => {
       img.addEventListener("click", (e) => {
         e.stopPropagation();
-        openLightbox(img.dataset.full || img.src, img.title || "");
+        openLightbox(img.src, img.title || "");
       });
     });
   }
@@ -551,7 +659,7 @@
     const wrap = document.createElement("div");
     wrap.className = "msg user";
     wrap.__raw = stripAttachDirectives(text == null ? "" : String(text), attachments);
-    const atts = attachmentsHTML(attachments, attachURLPair(curConv));
+    const atts = attachmentsHTML(attachments, (a) => attachURL(curConv, a.name));
     wrap.innerHTML = whoHtml("我", ts) + '<div class="body">' + atts + '</div>' +
       '<div class="msg-actions"><button class="act msg-copy" type="button">复制</button></div>';
     const body = wrap.querySelector(".body");
@@ -569,7 +677,7 @@
     const wrap = document.createElement("div");
     wrap.className = "msg user steer";
     wrap.__raw = stripAttachDirectives(text == null ? "" : String(text), attachments);
-    const atts = attachmentsHTML(attachments, attachURLPair(conv || curConv));
+    const atts = attachmentsHTML(attachments, (a) => attachURL(conv || curConv, a.name));
     wrap.innerHTML = whoHtml("我（插话）") + '<div class="body">' + atts + '</div>' +
       '<div class="msg-actions"><button class="act msg-copy" type="button">复制</button></div>';
     const body = wrap.querySelector(".body");
@@ -1944,14 +2052,6 @@
     return "/web/api/workspace/download?conversation_id=" + encodeURIComponent(conv) +
       "&name=" + encodeURIComponent(name) + "&inline=1";
   }
-  // 预览用缩略图（最长边 480）：手机原图动辄 20MB+，直接塞进 <img> 会让预览区
-  // 长时间空白甚至拖死页面；点开 lightbox 时才拿原图。
-  function attachThumbURL(conv, name) {
-    return attachURL(conv, name) + "&thumb=480";
-  }
-  function attachURLPair(conv) {
-    return (a) => ({ thumb: attachThumbURL(conv, a.name || ""), full: attachURL(conv, a.name || "") });
-  }
   function isImageName(name) {
     return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || "");
   }
@@ -1965,7 +2065,7 @@
       chip.className = "attach-chip";
       chip.title = a.path;
       const thumb = isImageName(a.name)
-        ? Object.assign(document.createElement("img"), { src: a.thumbUrl || a.url, alt: a.name })
+        ? Object.assign(document.createElement("img"), { src: a.url, alt: a.name })
         : Object.assign(document.createElement("div"), { className: "file-ico", textContent: "📄" });
       const meta = document.createElement("div");
       meta.className = "meta";
@@ -1994,7 +2094,6 @@
         path: f.path,
         size: f.size || 0,
         url: attachURL(conv, f.name || ""),
-        thumbUrl: attachThumbURL(conv, f.name || ""),
       });
     });
     renderAttachPreview();

@@ -26,6 +26,11 @@ func TestWebUIAttachThumbOnSend(t *testing.T) {
 		{"send 把附件交给 runTurn", "runTurn(text, undefined, sentAttach)"},
 		{"steer 插话也带附件", "addSteerMsg(convId, text, sentAttach)"},
 		{"正文剥掉本轮 @file: 引用", `drop.add("@file:" + p);`},
+		// 缩略图点开要能全屏缩放查看（不是只能看个静态大图）
+		{"lightbox 全屏舞台", `'<div class="lightbox-stage">`},
+		{"lightbox 滚轮缩放", `stage.addEventListener("wheel"`},
+		{"lightbox 拖动平移", `stage.addEventListener("pointerdown"`},
+		{"lightbox 缩放锚点函数", `function lbZoomAt(cx, cy, factor)`},
 	}
 	for _, c := range cases {
 		if !strings.Contains(js, c.want) {
