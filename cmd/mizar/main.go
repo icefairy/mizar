@@ -452,7 +452,8 @@ func main() {
 		// FSReadRange：有界 seek 读取。返回 [content, totalSize, error]。
 		// 单次最多 4MB，大文件插件用循环分片读。
 		FSReadRange: engine.FSReadRangeFn,
-		FSWrite:     func(p, c string) error { return os.WriteFile(p, []byte(c), 0o644) },
+		// FSWrite：自动创建父目录（pluginFSWrite，见 pluginfshost.go）。
+		FSWrite: pluginFSWrite,
 		FSList: func(dir string) ([]string, error) {
 			es, e := os.ReadDir(dir)
 			if e != nil {
@@ -471,8 +472,8 @@ func main() {
 			return shell.CleanOutput(string(out)), err
 		},
 		Log: func(msg string) { log.Print(msg) },
-		// Env：插件读环境变量（定位 HOME 等），避免硬编码路径
-		Env: func(name string) string { return os.Getenv(name) },
+		// Env：插件读环境变量（HOME 做跨平台兜底，见 pluginEnv）。
+		Env: pluginEnv,
 		// DBQuery：内置数据库查询（sqlite3/mysql/postgres），插件 db_query() 直达
 		DBQuery: engine.DBQueryFn,
 		// DBExecBatch：事务批量执行，插件 db_exec_batch() 直达（连接池复用）
@@ -753,10 +754,16 @@ func main() {
 		}
 	}
 
-	// 释放内置插件/技能（随二进制发布，只补缺不覆盖）。--no-assets 可关闭。
+	// 释放内置插件/技能（随二进制发布）。--no-assets 可关闭。
+	// 增量语义：缺失→写入；用户未改动过且内置版已更新→覆盖（原文件备份 .bak）；
+	// 用户改动过的保留不动。这样内置插件的跨平台修复才能真正送达老机器。
 	if !*noAssets {
-		if r := assets.Release(extAbs, skAbs); len(r.Written) > 0 {
+		r := assets.Release(extAbs, skAbs)
+		if len(r.Written) > 0 {
 			log.Printf("已释放内置插件/技能 %d 个: %v", len(r.Written), r.Written)
+		}
+		if len(r.Updated) > 0 {
+			log.Printf("已更新内置插件/技能 %d 个（原文件备份为 .bak）: %v", len(r.Updated), r.Updated)
 		}
 	}
 

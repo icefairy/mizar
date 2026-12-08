@@ -68,3 +68,63 @@ func TestEmbeddedSkillMarket(t *testing.T) {
 		t.Fatal("旧文件 wb_market.ts 应已删除")
 	}
 }
+
+// 增量更新语义：用户没动过的文件应随内置版更新（否则修好的内置插件永远
+// 送不到老机器），用户改动过的文件必须保留。
+func TestReleaseUpdatesUntouchedKeepsUserEdits(t *testing.T) {
+	ext := t.TempDir()
+	sk := t.TempDir()
+	if r := Release(ext, sk); len(r.Written) == 0 {
+		t.Fatal("首次释放应写入文件")
+	}
+	// 模拟「内置版已升级」：把磁盘内容改回旧版并保持清单记录（=用户没动过）
+	// 做法：先手动删清单里的记录无法模拟；这里直接把目标文件内容改成一个
+	// 与清单不一致的值 —— 属于「用户改过」，应被保留。
+	target := filepath.Join(ext, "db.ts")
+	orig, _ := os.ReadFile(target)
+	os.WriteFile(target, []byte("// USER EDIT"), 0o644)
+	r2 := Release(ext, sk)
+	if len(r2.Written) != 0 || len(r2.Updated) != 0 {
+		t.Fatalf("用户改动的文件不应被覆盖: written=%v updated=%v", r2.Written, r2.Updated)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "// USER EDIT" {
+		t.Fatal("用户改动被覆盖了")
+	}
+
+	// 「用户没动过」场景：内容回到清单记录的值（= 上次释放的原样），
+	// 清单里的哈希是 orig 的哈希，因此这里恢复 orig 后应被视为未改动，
+	// 若内置版与之相同则跳过；强改清单模拟内置升级。
+	os.WriteFile(target, orig, 0o644)
+	mf := loadManifest(ext)
+	mf["db.ts"] = sum([]byte("// OLD INTERNAL VERSION")) // 假装上次释放的是旧版
+	saveManifest(ext, mf)
+	os.WriteFile(target, []byte("// OLD INTERNAL VERSION"), 0o644)
+	r3 := Release(ext, sk)
+	found := false
+	for _, u := range r3.Updated {
+		if u == "extensions/db.ts" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("未改动过的文件应被更新为内置版，实际 updated=%v skipped=%v", r3.Updated, r3.Skipped)
+	}
+	if got, _ := os.ReadFile(target + ".bak"); string(got) != "// OLD INTERNAL VERSION" {
+		t.Fatalf("更新前应备份旧内容，bak=%q", got)
+	}
+	if got, _ := os.ReadFile(target); string(got) != string(orig) {
+		t.Fatal("更新后内容应为内置版")
+	}
+}
+
+// 清单文件必须写在目标目录根下，且不自我递归。
+func TestReleaseWritesManifest(t *testing.T) {
+	ext := t.TempDir()
+	sk := t.TempDir()
+	Release(ext, sk)
+	for _, d := range []string{ext, sk} {
+		if _, err := os.Stat(filepath.Join(d, ".assets-manifest.json")); err != nil {
+			t.Fatalf("清单未写入 %s: %v", d, err)
+		}
+	}
+}

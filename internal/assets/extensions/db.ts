@@ -19,8 +19,8 @@
 
 const CONFIG_PATH = (function () {
   let h = "";
-  try { h = env("MIZAR_HOME") || env("HOME") || ""; } catch (e) {}
-  return (h || "/root") + '/.mizar/db_connections.json';
+  try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) {}
+  return (h || ".") + '/.mizar/db_connections.json';
 })();
 
 interface Conn {

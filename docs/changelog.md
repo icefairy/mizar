@@ -5,6 +5,51 @@
 > 内置浏览器驱动 `browser_use`、Windows 桌面自动化 `pc_use`、TUI 拖选复制走 tcell 剪贴板、
 > Web 静态资源 ETag、思考参数按 ThinkingStyle 分离等。
 
+## [未发布] — 2026-12-07 修复：Windows 上 /market 报 `exit status 1`（插件宿主的跨平台语义）
+
+### 🐛 修复
+
+- **`/market <关键词>` 在 Windows 直接失败**（用户实测：`✗ call command_market: GoError: exit status 1`）。
+  两个叠加根因：
+  1. **家目录解析错**：`skill_market.ts` 用 `env("MIZAR_HOME") || env("HOME") || "/root"`，
+     Windows 进程通常只有 `USERPROFILE`、没有 `HOME`，于是回退成字面量 `/root`，
+     再被拼成 `<当前盘>:\root\.mizar\skill-market`（实测在 D: 盘下真的建出了 `D:\root`）。
+  2. **插件用 POSIX shell 语法**：`mkdir -p` / `stat -c %s` / `cat` / `curl` 全部走 `shell_exec`，
+     而 Windows 宿主是 PowerShell，命令必然失败且 `shell_exec` 会抛异常；`sh()` 没有 try/catch，
+     异常一路冒到 `command_market` 顶层 → 整个命令失败。
+- **修复方式**：
+  - **宿主层（`cmd/mizar/pluginfshost.go`）**：
+    - `fs_write` 自动 `MkdirAll` 父目录（插件普遍假定会建目录，此前 Windows 首装必踩）；
+    - `env("HOME")` 跨平台兜底：环境变量 → `USERPROFILE` → `os.UserHomeDir()`，
+      杜绝插件把家目录解析成 `/root`。
+  - **插件层（`skill_market.ts`）**：彻底不再依赖系统 shell ——
+    建目录交给 `fs_write`、文件大小用 `fs_read`、读缓存用 `fs_read`；
+    只有二进制文件下载保留 `curl`（显式 `curl.exe` 优先、双引号参数，失败回退 `http_request`）。
+    家目录改为 `MIZAR_HOME || HOME || USERPROFILE || "."`；所有 I/O 包 try/catch，
+    缓存写入失败只降级提示（可用 slug 直接安装），不再让异常冒到命令顶层。
+  - **同类隐患一并修**：`memory.ts` / `db.ts` / `memory_hmem.ts` / `image_vision.ts` 四处的
+    `/root` 兜底全部改为 `USERPROFILE` 兜底（Windows 上 `mem_stats` 曾因目录不存在报
+    `unable to open database file`）。
+
+### 🔄 变更
+
+- **内置资产释放改为增量同步**（`internal/assets`）：以前是「只补缺不覆盖」，
+  导致**修好的内置插件永远送不到老用户机器上**（用户必须手动删 `~/.mizar/extensions/*.ts`）。
+  现在按目录级的 `.assets-manifest.json` 记录上次释放的内容哈希：
+  - 目标不存在 → 写入；
+  - 存在且与清单一致（用户没动过）→ 覆盖为最新内置版，原文件备份 `.bak`；
+  - 存在但被用户改过 → 保留不动；
+  - `ReleaseWith(..., force=true)` 可强制全量覆盖（同样备份 `.bak`）。
+  这样本次 Windows 修复能真正生效，又不至于抹掉用户的自定义插件。
+
+### 🧪 测试
+
+- `cmd/mizar/pluginfshost_test.go`：`fs_write` 建父目录、覆盖语义、`HOME` 兜底三态。
+- `internal/plugins/skill_market_test.go`：新增「Windows 语义宿主」用例（无 HOME、
+  `shell_exec` 一律返回 `exit status 1`）下搜索 → 编号缓存 → 安装全链路可用。
+- `internal/plugins/memoryplugin_test.go`：同宿主下 `mem_write`/`mem_stats` 正常建库读写。
+- `internal/assets/assets_test.go`：增量更新语义（未改动→更新并备份、改动过→保留、清单落盘）。
+
 ## [未发布] — 2026-12-07 TUI：↑ 历史回顾纳入斜杠命令
 
 ### ✨ 改进

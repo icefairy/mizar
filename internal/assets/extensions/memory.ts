@@ -16,11 +16,13 @@ const DEFAULT_LIMIT = 3;
 
 function homeDir(): string {
   // env() 是宿主函数（读进程环境变量）；测试/多用户下可定位正确 HOME。
+  // Windows 只有 USERPROFILE，宿主 env() 已对 HOME 兜底，这里再保一层，
+  // 绝不能回退到 "/root"（会变成 <当前盘>:\\root，目录不存在 → db 打不开）。
   let h = "";
   try {
-    h = env("MIZAR_HOME") || env("HOME") || "";
+    h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || "";
   } catch (e) { /* env 不可用时降级 */ }
-  return h || "/root";
+  return h || ".";
 }
 function dbPath(): string {
   return homeDir() + "/.mizar/memory/mem.db";

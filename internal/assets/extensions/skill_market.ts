@@ -10,41 +10,44 @@
 // 落地：~/.mizar/skills/<name>/ ，mizar 技能目录自动发现，装完即用。
 //
 // 网络统一走宿主 http_request（Go 原生 HTTP，自动跟随 302、无 fork 开销）；
-// 仅二进制文件（png/jpg/zip/pdf...）回退 curl，避免字符串通道损坏字节。
+// 文件落地统一走 fs_write（宿主自动建父目录），全程不依赖系统 shell，
+// Windows（PowerShell 宿主）与 Linux 行为一致。
 
-declare const shell_exec: (cmd: string) => string;
 declare const fs_write: (path: string, content: string) => void;
+declare const fs_read: (path: string) => string;
+declare const shell_exec: (cmd: string) => string;
 declare const http_request: (method: string, url: string, body: string, headersJSON: string) => string;
 declare const env: (name: string) => string;
 
 const SKILLHUB = "https://api.skillhub.cn";
 
-/** 家目录：优先 MIZAR_HOME/HOME，不硬编码 /root */
+/** 家目录：优先 MIZAR_HOME/HOME/USERPROFILE，不硬编码 /root。
+ *  宿主 env() 已对 HOME 做 USERPROFILE/UserHomeDir 兜底，这里再保一层，
+ *  确保 Windows 上不会把 ~/.mizar 解析到 <当前盘>:\root。 */
 function homeDir(): string {
   let h = "";
-  try { h = env("MIZAR_HOME") || env("HOME") || ""; } catch (e) { h = ""; }
-  return h || "/root";
+  try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) { h = ""; }
+  return h || ".";
 }
 const MIZAR_DIR = homeDir().replace(/\/+$/, "") + "/.mizar";
 const SKILLS_DIR = MIZAR_DIR + "/skills";
 const STATE_DIR = MIZAR_DIR + "/skill-market";
 const LAST_SEARCH = STATE_DIR + "/last-search.json";
 
-function q1(s: string): string {
-  return "'" + String(s).replace(/'/g, "'\\''") + "'";
-}
-
-function sh(cmd: string): string {
-  return String(shell_exec(cmd + " 2>&1; true"));
-}
-
-function mkdirp(p: string): void {
-  sh("mkdir -p " + q1(p));
-}
+// 跨平台约束（Windows 实测教训）：
+//   mkdir -p / stat -c / cat 都是 POSIX 语法，在 Windows 宿主（PowerShell/cmd）
+//   上必失败并抛 GoError，曾导致 /market 直接报 "exit status 1"。
+//   现在：目录由宿主 fs_write 自动 MkdirAll（含 references/ 等子目录）、
+//   文件大小用 fs_read、读缓存用 fs_read；只有二进制下载才用 curl
+//   （显式 curl.exe 优先，双引号参数，失败回退 http_request）。
 
 function fileSize(p: string): number {
-  const n = parseInt(sh("stat -c %s " + q1(p)).trim(), 10);
-  return isNaN(n) ? -1 : n;
+  try {
+    const b = String(fs_read(p) || "");
+    return b.length;
+  } catch (e) {
+    return -1;
+  }
 }
 
 function httpGet(url: string): string {
@@ -72,15 +75,37 @@ function buildQuery(params: any): string {
   return parts.length ? "?" + parts.join("&") : "";
 }
 
-/** 取文件落盘：文本走 http_request，二进制用 curl。返回是否成功 */
+/** 二进制文件下载：文本走 http_request（Go 原生 HTTP，安全），
+ *  二进制必须走 curl —— 宿主 http_request 返回 Go 字符串，非 UTF-8 字节
+ *  在 JS 侧会被替换损坏。命令用双引号且直接调 curl.exe/curl：
+ *  Windows PowerShell 5.1 的 curl 是 Invoke-WebRequest 别名，必须用 curl.exe。 */
+function curlDownload(target: string, url: string): boolean {
+  const dq = (v: string) => '"' + String(v).replace(/"/g, '\\"') + '"';
+  const tail = " -sS -f -L --max-time 60 -o " + dq(target) + " " + dq(url);
+  const names = ["curl.exe", "curl"];
+  for (let i = 0; i < names.length; i++) {
+    try {
+      shell_exec(names[i] + tail);
+    } catch (e) { /* 该 shell 下不可用，换下一个 */ }
+    if (fileSize(target) > 0) return true;
+  }
+  return false;
+}
+
+/** 取文件落盘。返回是否成功。 */
 function fetchTo(target: string, url: string): boolean {
-  const binary = /\.(png|jpe?g|gif|webp|ico|zip|gz|pdf|woff2?|ttf|mp4|mp3|wasm)$/i.test(target);
+  const binary = /\.(png|jpe?g|gif|webp|ico|zip|gz|pdf|woff2?|ttf|mp4|mp3|wasm|bin)$/i.test(target);
   if (binary) {
-    sh("curl -sS -f -L --max-time 60 -o " + q1(target) + " " + q1(url));
-  } else {
+    try {
+      if (curlDownload(target, url)) return true;
+    } catch (e) { /* 回退到 http_request */ }
+  }
+  try {
     const body = httpGet(url);
     if (!body) return false;
     fs_write(target, body);
+  } catch (e) {
+    return false;
   }
   return fileSize(target) > 0;
 }
@@ -181,17 +206,16 @@ export function tool_market_skill_install(args: string): string {
   if (!p.force && fileSize(dest + "/SKILL.md") > 0) return "已存在: " + dest + "（加 force:true 覆盖）";
   const list = getJSON(SKILLHUB + "/api/v1/skills/" + slug + "/files");
   if (!list || !list.files || !list.files.length) return "拿不到文件清单: " + slug;
-  mkdirp(dest);
   const ok: string[] = [];
   const bad: string[] = [];
   for (let i = 0; i < list.files.length; i++) {
     const rel = String(list.files[i].path || "");
     if (!rel || rel.indexOf("..") >= 0 || rel.charAt(0) === "/") { bad.push(rel + "(路径非法)"); continue; }
     const target = dest + "/" + rel;
-    const parent = target.substring(0, target.lastIndexOf("/"));
-    if (parent) mkdirp(parent);
     const url = SKILLHUB + "/api/v1/skills/" + slug + "/file?path=" + encodeURIComponent(rel);
-    if (fetchTo(target, url)) ok.push(rel + " (" + fileSize(target) + "B)"); else bad.push(rel);
+    let done = false;
+    try { done = fetchTo(target, url); } catch (e) { done = false; }
+    if (done) ok.push(rel + " (" + fileSize(target) + "B)"); else bad.push(rel);
   }
   const head: string[] = ["已安装技能 → " + dest + "（来源: SkillHub）"];
   if (fileSize(dest + "/SKILL.md") <= 0) head.push("⚠ 缺少 SKILL.md，mizar 不会发现该技能");
@@ -235,8 +259,11 @@ function saveAndFormatRows(rows: any[], title: string): string {
       "   下载 " + (r.downloads || 0) + (r.category ? "   分类 " + r.category : "") +
       "\n      " + String(r.description || "").slice(0, 110));
   }
-  mkdirp(STATE_DIR);
-  fs_write(LAST_SEARCH, JSON.stringify({ ts: Date.now(), rows: cache }));
+  try {
+    fs_write(LAST_SEARCH, JSON.stringify({ ts: Date.now(), rows: cache }));
+  } catch (e) {
+    out.push("（搜索结果缓存写入失败，/market install <编号> 将不可用，可直接用 slug）");
+  }
   out.push("");
   out.push("安装：/market install <编号>   例：/market install 2");
   out.push("看详情：/market show <编号>");
@@ -245,7 +272,7 @@ function saveAndFormatRows(rows: any[], title: string): string {
 
 function loadCache(): any[] {
   try {
-    const j = JSON.parse(String(shell_exec("cat " + q1(LAST_SEARCH) + " 2>/dev/null; true") || ""));
+    const j = JSON.parse(String(fs_read(LAST_SEARCH) || ""));
     return j && j.rows ? j.rows : [];
   } catch (e) {
     return [];

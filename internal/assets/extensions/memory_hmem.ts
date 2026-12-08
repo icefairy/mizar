@@ -45,8 +45,8 @@ interface MemItem {
 
 function homeDir(): string {
   let h = "";
-  try { h = env("MIZAR_HOME") || env("HOME") || ""; } catch (e) { /* env 不可用则降级 */ }
-  return h || "/root";
+  try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) { /* env 不可用则降级 */ }
+  return h || ".";
 }
 function configFile(): string {
   return homeDir() + "/.mizar/memory/hmem-config.json";

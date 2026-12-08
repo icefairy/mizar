@@ -55,7 +55,7 @@ function loadConfig(): Config {
   let apiKey = getEnv('MIZAR_API_KEY');
   let model = getEnv('MIZAR_MODEL');
   try {
-    const home = getEnv('MIZAR_HOME') || getEnv('HOME') || '/root';
+    const home = getEnv('MIZAR_HOME') || getEnv('HOME') || getEnv('USERPROFILE') || '.';
     const raw = fs_read(home + '/.mizar/config.json');
     if (raw) {
       const cfg = JSON.parse(raw);

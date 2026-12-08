@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -332,5 +333,186 @@ func TestSkillMarketInstallArgForms(t *testing.T) {
 	// --dir 配多目标应被拒绝
 	if out, _ := cmd.Run("install 1 2 --dir xx"); !strings.Contains(out, "--dir 只适用于单个目标") {
 		t.Fatalf("多目标 + --dir 应报错:\n%s", out)
+	}
+}
+
+// windowsLikeHost 模拟 Windows 宿主：没有 HOME（只有 USERPROFILE），
+// shell_exec 一律失败（PowerShell 不认 mkdir -p / stat -c / cat）。
+// 这是 /market 报 "GoError: exit status 1" 的真实环境。
+func windowsLikeHost(t *testing.T, home string) *engine.HostFuncs {
+	t.Helper()
+	shellCalls := 0
+	_ = shellCalls
+	h := &engine.HostFuncs{
+		Log: func(string) {},
+		FSRead: func(p string) (string, error) {
+			b, err := os.ReadFile(p)
+			return string(b), err
+		},
+		// 宿主修复后的语义：fs_write 自动建父目录
+		FSWrite: func(p, c string) error {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(p, []byte(c), 0o644)
+		},
+		// 关键：任何 shell 调用都失败（模拟 PowerShell 下 POSIX 语法必失败）
+		ShellExec: func(cmd string) (string, error) {
+			return "", fmt.Errorf("exit status 1")
+		},
+		Env: func(k string) string {
+			switch k {
+			case "USERPROFILE":
+				return home
+			case "MIZAR_HOME", "HOME":
+				return "" // Windows 上 HOME 通常不存在
+			}
+			return ""
+		},
+	}
+	return h
+}
+
+// /market 在「Windows 语义」宿主上必须完全可用：不依赖 shell、家目录走
+// USERPROFILE、目录由 fs_write 自动创建。回归自用户实测的 exit status 1。
+func TestSkillMarketWorksOnWindowsLikeHost(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/search"):
+			w.Write([]byte(`{"results":[{"slug":"cocos-dev","displayName":"Cocos","downloads":5,"description":"cocos 技能"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/files"):
+			w.Write([]byte(`{"files":[{"path":"SKILL.md"},{"path":"references/a.md"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/file"):
+			w.Write([]byte("# body"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	home := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "assets", "extensions", "skill_market.ts"))
+	if err != nil {
+		t.Skipf("skill_market.ts 不存在: %v", err)
+	}
+	patched := strings.ReplaceAll(string(src), `"https://api.skillhub.cn"`, `"`+srv.URL+`"`)
+	if err := os.WriteFile(filepath.Join(dir, "skill_market.ts"), []byte(patched), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	host := windowsLikeHost(t, home)
+	host.HTTPRequest = func(method, url, body, headersJSON string) (string, error) {
+		req, err := http.NewRequest(method, url, strings.NewReader(body))
+		if err != nil {
+			return "", err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		var sb strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := resp.Body.Read(buf)
+			sb.Write(buf[:n])
+			if rerr != nil {
+				break
+			}
+		}
+		return sb.String(), nil
+	}
+
+	m := NewManager(dir, host)
+	if _, failed := m.LoadAll(); len(failed) > 0 {
+		t.Fatalf("load failed: %v", failed)
+	}
+	cmd, ok := m.GetCommand("market")
+	if !ok {
+		t.Fatal("/market 未注册")
+	}
+
+	// 1) 搜索：绝不能因 shell 失败抛错
+	out, err := cmd.Run("cocos")
+	if err != nil {
+		t.Fatalf("搜索在 Windows 语义宿主上失败: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "[1] Cocos") {
+		t.Fatalf("搜索结果不对:\n%s", out)
+	}
+	if strings.Contains(out, "缓存写入失败") {
+		t.Fatalf("搜索缓存应可写入:\n%s", out)
+	}
+
+	// 2) 编号缓存可用（说明 last-search.json 落在了 USERPROFILE 下）
+	cache := filepath.Join(home, ".mizar", "skill-market", "last-search.json")
+	if _, err := os.Stat(cache); err != nil {
+		t.Fatalf("编号缓存未写到 USERPROFILE: %v", err)
+	}
+
+	// 3) 安装：文件应落地到 $USERPROFILE/.mizar/skills/cocos-dev
+	out, err = cmd.Run("install 1")
+	if err != nil {
+		t.Fatalf("安装在 Windows 语义宿主上失败: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "成功 2 个") {
+		t.Fatalf("安装输出不对:\n%s", out)
+	}
+	for _, rel := range []string{"cocos-dev/SKILL.md", "cocos-dev/references/a.md"} {
+		p := filepath.Join(home, ".mizar", "skills", rel)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("文件未落地 %s: %v", p, err)
+		}
+	}
+}
+
+// 家目录兜底：MIZAR_HOME/HOME/USERPROFILE 全为空时也不能落到 /root，
+// 否则会在 Windows 上写出 <当前盘>:\root\.mizar。
+func TestSkillMarketNoRootFallback(t *testing.T) {
+	dir := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "assets", "extensions", "skill_market.ts"))
+	if err != nil {
+		t.Skipf("skill_market.ts 不存在: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skill_market.ts"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host := &engine.HostFuncs{
+		Log:       func(string) {},
+		Env:       func(string) string { return "" },
+		ShellExec: func(string) (string, error) { return "", fmt.Errorf("boom") },
+	}
+	m := NewManager(dir, host)
+	if _, failed := m.LoadAll(); len(failed) > 0 {
+		t.Fatalf("load failed: %v", failed)
+	}
+	if got := src; strings.Contains(string(got), `return h || "/root"`) {
+		t.Fatal("skill_market.ts 仍硬编码 /root 兜底")
+	}
+	// stat -c / cat 这类「读文件/取大小」的 POSIX 依赖必须彻底消失
+	lines := strings.Split(string(src), "\n")
+	for _, ln := range lines {
+		code := strings.TrimSpace(ln)
+		if strings.HasPrefix(code, "//") || strings.HasPrefix(code, "*") {
+			continue
+		}
+		if strings.Contains(code, `"stat -c `) || strings.Contains(code, `"cat "`) {
+			t.Fatalf("skill_market.ts 仍依赖 POSIX shell 读文件: %s", code)
+		}
+	}
+	// 任何 shell_exec 调用都必须紧邻 try（失败不能冒到命令层），
+	// 否则 Windows/PowerShell 上的失败会重现 exit status 1。
+	for i, ln := range lines {
+		if !strings.Contains(ln, "shell_exec(") || strings.Contains(ln, "declare const") {
+			continue
+		}
+		lo := i - 3
+		if lo < 0 {
+			lo = 0
+		}
+		if !strings.Contains(strings.Join(lines[lo:i+1], "\n"), "try {") {
+			t.Fatalf("shell_exec 调用未被 try 包裹（第 %d 行）: %s", i+1, strings.TrimSpace(ln))
+		}
 	}
 }
