@@ -412,6 +412,15 @@ func (s *Server) EmitToWS(event, dataJSON string) {
 	s.hub.broadcast(map[string]any{"type": "event", "event": event, "data": data})
 }
 
+// EmitNotice 向 WebUI 推送一条轻提示（ui_notice 事件，前端渲染为底部 toast）。
+// convID 为空时广播给所有会话视图（不分会话的全局提示）。走 s.emit 以便断线补齐。
+func (s *Server) EmitNotice(convID, text string) {
+	if text == "" {
+		return
+	}
+	s.emit(map[string]any{"type": "event", "event": "ui_notice", "conversation_id": convID, "text": text})
+}
+
 // broadcastStreamFor 广播流式增量（step + 可显示文本增量 + 是否思考过程）。
 //
 // ⚠ convID 必须由调用方显式传入，**不能用 s.RunConv()**。

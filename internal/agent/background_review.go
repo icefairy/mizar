@@ -198,18 +198,21 @@ func (br *BackgroundReview) triggerReview(lastResponse string, msgs []Message) {
 	// 执行写操作
 	// update_skill：显式覆盖已有项目技能（模型已按提示做过合并，写回整份即可）。
 	// new_skill：只在不存在时创建，避免把别人（或自己上次）写的内容冲掉。
-	if result.Action == "update_skill" && result.NewSkill != "" {
-		br.writeSkill(result.NewSkillName, result.NewSkill, true)
-	} else if result.NewSkill != "" {
-		br.writeSkill(result.NewSkillName, result.NewSkill, false)
+	var wrote []string
+	if result.NewSkill != "" {
+		br.writeSkill(result.NewSkillName, result.NewSkill, result.Action == "update_skill")
+		wrote = append(wrote, "技能 "+result.NewSkillName)
 	}
 	if result.MemoryEntry != "" {
 		br.writeMemory(result.MemoryEntry)
+		wrote = append(wrote, "记忆")
 	}
-
+	// 无写入则静默：既不重载技能、也不推 UI 提示（C：仅在确有沉淀时提示）。
+	if len(wrote) == 0 {
+		return
+	}
 	if br.cfg.OnReview != nil {
-		summary := fmt.Sprintf("review: skill=%q memory=%v", result.NewSkillName, result.MemoryEntry != "")
-		br.cfg.OnReview(summary)
+		br.cfg.OnReview("已沉淀 " + strings.Join(wrote, " + "))
 	}
 }
 

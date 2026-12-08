@@ -32,6 +32,12 @@
   受 `skill_evolution` 设置与 15 分钟最小间隔约束。
 - **会话标题只在 WebUI 生成且仅一次**：TUI 不生成标题（`maybeAutoTitle` 仅 WebUI 服务端调用）；
   同一会话生成过一次即不再重调模型。
+- **自学习结果现在可见（B+C 方案）**：后台复盘原先只写进程日志，用户无感。现在——
+  TUI 在状态栏尾部显示约 8 秒的 toast（`showNotice`，到期自动消失）；WebUI 通过新事件
+  `ui_notice` 在底部浮现 toast（不打断对话、不写历史）。**仅在确有写入（技能/记忆）时才提示，
+  无写入则完全静默**（`BackgroundReview` 无写入不再回调 `OnReview`）。
+  由 `registerUINotice`/`emitUINotice` 统一分发给当前运行模式（TUI / WebUI）。
+- **测试**：新增 `internal/server/notice_test.go`（WS 收到 `ui_notice` + text + conversation_id）。
 
 ## [v0.8.15] — 2026-12-07 MCP 授权带出地址 + open_url + 任务书定时任务 + browser_use/pc_use
 

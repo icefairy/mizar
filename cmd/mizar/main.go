@@ -56,6 +56,41 @@ import (
 
 var version = "v0.8.16"
 
+// ---------------------------------------------------------------------------
+// UI 轻提示（后台自学习等「非当前轮」异步结果的一处统一出口）
+//
+// 后台复盘跑完可能是数秒~数分钟后的事，结果不该只沉进日志。这里维护一组
+// 接收者（TUI 状态栏 toast / WebUI 通知），由运行模式在启动时各自注册；
+// 只有「确有写入」时（见 BackgroundReview：无写入不回调）才会推送。
+// ---------------------------------------------------------------------------
+var uiNotices struct {
+	mu  sync.Mutex
+	fns []func(string)
+}
+
+// registerUINotice 注册一个 UI 轻提示接收者（TUI / WebUI 启动时各注册一个）。
+func registerUINotice(fn func(string)) {
+	if fn == nil {
+		return
+	}
+	uiNotices.mu.Lock()
+	uiNotices.fns = append(uiNotices.fns, fn)
+	uiNotices.mu.Unlock()
+}
+
+// emitUINotice 把一条轻提示推给所有已注册的 UI（无接收者则丢弃）。
+func emitUINotice(text string) {
+	if text == "" {
+		return
+	}
+	uiNotices.mu.Lock()
+	fns := append([]func(string){}, uiNotices.fns...)
+	uiNotices.mu.Unlock()
+	for _, fn := range fns {
+		fn(text)
+	}
+}
+
 // 进程内工具调用计数（供 /learn reflect 的「高频工具」洞察；不持久化）。
 var (
 	toolUsageMu sync.Mutex
@@ -1163,6 +1198,8 @@ func main() {
 			skm.LoadAll()
 			a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode())
 			a.ReloadTools()
+			// 推 UI 轻提示（TUI 状态栏 toast / WebUI 通知）；仅在有写入时才走到这里。
+			emitUINotice("🧠 " + summary)
 		},
 	})
 	if bgReviewEnabled {
@@ -2972,6 +3009,10 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		srv.ApplyStoredSettings()
 		// 插件 ws_emit 能力：注入 Server 广播
 		host.WSEmit = func(event, dataJSON string) { srv.EmitToWS(event, dataJSON) }
+		// 后台自学习等轻提示 → WebUI（走既有 notice 事件，前端渲染为系统提示行）。
+		registerUINotice(func(text string) {
+			srv.EmitNotice(srv.RunConv(), text)
+		})
 		// 子任务进度推送（GAP-S3 收尾）：delegate_task 派发的运行中子任务
 		// 每步进度实时广播到 /ws（event=subagent_progress, data={id,line}）。
 		// 不进回放日志（无 conversation_id，子代理管理器进程级共享、跨会话）；

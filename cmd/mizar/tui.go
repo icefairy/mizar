@@ -343,6 +343,12 @@ type tuiModel struct {
 	// projRefreshPending：已有一次后台 git 采集在跑（合并重复请求）。
 	projRefreshPending atomic.Bool
 
+	// 轻提示（toast）：后台自学习等异步结果在状态栏尾部短暂显示，noticeUntil 到期自动消失。
+	// 由 showNotice 从任意 goroutine 写入（noticeMu 保护），statusBarText 读取。
+	noticeMu    sync.Mutex
+	noticeText  string
+	noticeUntil time.Time
+
 	// renderPending：已有一个全量重绘排在事件队列里（合并高频重绘请求，
 	// 避免任务运行期间重绘堆积把按键挤到队尾 —— 各平台共性，见 queueRenderAsync）
 	renderPending atomic.Bool
@@ -510,6 +516,29 @@ func renderAskPrompt(p *askPending) string {
 	return sb.String()
 }
 
+// showNotice 在状态栏尾部显示一条持续数秒的轻提示（后台自学习结果等）。
+// 可从任意 goroutine 调用：写字段后回事件循环重绘状态栏，到期后再清空重绘。
+func (m *tuiModel) showNotice(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	m.noticeMu.Lock()
+	m.noticeText = text
+	m.noticeUntil = time.Now().Add(8 * time.Second)
+	m.noticeMu.Unlock()
+	if !m.running.Load() {
+		return // 事件循环没跑，无需重绘（字段已记下，下次渲染可见）
+	}
+	m.app.QueueUpdateDraw(func() { m.statusBarDirect() })
+	// 到期后再重绘一次，让提示自动消失。
+	time.AfterFunc(8*time.Second+200*time.Millisecond, func() {
+		if !m.running.Load() {
+			return
+		}
+		m.app.QueueUpdateDraw(func() { m.statusBarDirect() })
+	})
+}
+
 // statusBarDirect 直接渲染状态栏（事件循环内用）
 func (m *tuiModel) statusBarDirect() {
 	m.projBarDirect()
@@ -642,6 +671,16 @@ func (m *tuiModel) statusBarText() string {
 	if m.subProgress != "" && m.agentHasRunningSub() {
 		sb.WriteString(sgrColor("fuchsia", " | "))
 		sb.WriteString(sgrColor("yellow", m.subProgress))
+	}
+
+	// 轻提示（toast）：后台自学习沉淀结果等，显示约 8 秒后由 showNotice 的定时器清掉。
+	m.noticeMu.Lock()
+	note := m.noticeText
+	noteAlive := note != "" && time.Now().Before(m.noticeUntil)
+	m.noticeMu.Unlock()
+	if noteAlive {
+		sb.WriteString(sgrColor("fuchsia", " | "))
+		sb.WriteString(sgrColor("yellow", note))
 	}
 
 	return sb.String()
@@ -3298,6 +3337,8 @@ func runTUI(a *agent.Agent, st *session.Store, sessionID *string, titleCache *se
 	m := newTuiModel(a, st, *sessionID, titleCache)
 	m.sessionIDFn = func() string { return *sessionID }
 	m.mcpStats = mcpStats
+	// 后台自学习等轻提示 → 状态栏 toast（仅在有写入时才推，见 BackgroundReview）。
+	registerUINotice(m.showNotice)
 	if err := m.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI 退出: %v，回退经典模式\n", err)
 		fmt.Println(banner())

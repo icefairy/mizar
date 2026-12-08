@@ -378,6 +378,26 @@
   }
   function clearLog() { log.innerHTML = ""; }
 
+  // ---------- 轻提示 toast ----------
+  // 后台自学习等异步结果的即时反馈：底部浮一条、数秒后淡出，不打断对话、不写入历史。
+  let toastTimer = null;
+  function showToast(text) {
+    if (!text) return;
+    let el = document.getElementById("toast-bar");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "toast-bar";
+      el.className = "toast-bar";
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    // 强制 reflow 让重复提示也能重新播放淡入动画
+    void el.offsetWidth;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 4000);
+  }
+
   // ---------- 轮（turn）结构 ----------
   // 一轮 = 用户提问 + 工作过程（思考/工具调用，可折叠）+ 最终答复。
   // 过程默认折叠、紧凑单行；最终答复独立成气泡，便于快速定位。
@@ -1038,6 +1058,9 @@
     } else if (m.event === "notice") {
       // 命令的即时反馈（如「收到压缩指令，正在执行…」）
       if (forCurrent) addMsg("sys", "系统", m.text);
+    } else if (m.event === "ui_notice") {
+      // 后台自学习等轻提示：底部浮现一条 toast，不打断对话、不写入历史。
+      showToast(m.text);
     } else if (m.event === "ask_user") {
       showAsk(m.id, m.questions, m.conversation_id);
     } else if (m.event === "ask_close") {

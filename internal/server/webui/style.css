@@ -663,3 +663,28 @@ button { font-family: inherit; cursor: pointer; }
   .ws-card { width: 100%; }
   .ws-file .fmeta { display: none; }
 }
+
+/* 轻提示 toast：后台自学习等异步结果在底部浮现，数秒后淡出，不打断对话 */
+.toast-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%) translateY(12px);
+  background: rgba(30, 30, 36, 0.95);
+  color: #ffe9a8;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 10px;
+  padding: 10px 16px;
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: 80vw;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  z-index: 9999;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+}
+.toast-bar.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
