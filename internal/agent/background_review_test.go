@@ -28,7 +28,7 @@ func TestBgReviewAdvanceWithoutStart(t *testing.T) {
 	aux := &countingAux{reply: `{"action":"none"}`}
 	br := NewBackgroundReview(BackgroundReviewConfig{MinTurnsBetweenReviews: 1, AuxLLM: aux})
 	for i := 0; i < 3; i++ {
-		br.Advance("resp", nil)
+		br.Advance("resp", nil, false)
 	}
 	waitFor(t, 2*time.Second, func() bool { return aux.calls > 0 })
 	if aux.calls == 0 {
@@ -42,7 +42,7 @@ func TestBgReviewDisabled(t *testing.T) {
 	aux := &countingAux{reply: `{"action":"none"}`}
 	br := NewBackgroundReview(BackgroundReviewConfig{Enabled: &off, MinTurnsBetweenReviews: 1, AuxLLM: aux})
 	for i := 0; i < 5; i++ {
-		br.Advance("resp", nil)
+		br.Advance("resp", nil, false)
 	}
 	time.Sleep(200 * time.Millisecond)
 	if aux.calls != 0 {
@@ -54,13 +54,13 @@ func TestBgReviewDisabled(t *testing.T) {
 func TestBgReviewThrottle(t *testing.T) {
 	aux := &countingAux{reply: `{"action":"none"}`}
 	br := NewBackgroundReview(BackgroundReviewConfig{MinTurnsBetweenReviews: 3, AuxLLM: aux})
-	br.Advance("r", nil)
-	br.Advance("r", nil)
+	br.Advance("r", nil, false)
+	br.Advance("r", nil, false)
 	time.Sleep(150 * time.Millisecond)
 	if aux.calls != 0 {
 		t.Errorf("2 轮 < 阈值 3，不应触发，实际 %d", aux.calls)
 	}
-	br.Advance("r", nil) // 第 3 轮
+	br.Advance("r", nil, false) // 第 3 轮
 	waitFor(t, 2*time.Second, func() bool { return aux.calls > 0 })
 	if aux.calls == 0 {
 		t.Error("第 3 轮应触发")
@@ -70,7 +70,7 @@ func TestBgReviewThrottle(t *testing.T) {
 // TestBgReviewNoAuxLLM 无辅助模型时静默不触发。
 func TestBgReviewNoAuxLLM(t *testing.T) {
 	br := NewBackgroundReview(BackgroundReviewConfig{MinTurnsBetweenReviews: 1})
-	br.Advance("resp", nil) // 不应 panic
+	br.Advance("resp", nil, false) // 不应 panic
 }
 
 // TestBgReviewOnMemoryCallback 记忆写入必须走 OnMemory 回调（不碰裸文件）。
@@ -85,7 +85,7 @@ func TestBgReviewOnMemoryCallback(t *testing.T) {
 			return nil
 		},
 	})
-	br.Advance("resp", nil)
+	br.Advance("resp", nil, false)
 	waitFor(t, 2*time.Second, func() bool { return got != "" })
 	if got != "用户偏好结论先行" {
 		t.Errorf("OnMemory 未收到条目，got %q", got)
@@ -100,7 +100,7 @@ func TestBgReviewOnMemoryError(t *testing.T) {
 		AuxLLM:                 aux,
 		OnMemory:               func(string) error { return errors.New("boom") },
 	})
-	br.Advance("resp", nil) // 不 panic
+	br.Advance("resp", nil, false) // 不 panic
 	waitFor(t, time.Second, func() bool { return aux.calls > 0 })
 }
 
@@ -108,7 +108,7 @@ func TestBgReviewOnMemoryError(t *testing.T) {
 func TestBgReviewSkippedWhenAuxFails(t *testing.T) {
 	aux := &countingAux{err: errors.New("net down")}
 	br := NewBackgroundReview(BackgroundReviewConfig{MinTurnsBetweenReviews: 1, AuxLLM: aux})
-	br.Advance("resp", nil)
+	br.Advance("resp", nil, false)
 	waitFor(t, time.Second, func() bool { return aux.calls > 0 }) // 调用发生但不 panic
 }
 
@@ -119,7 +119,7 @@ func TestBgReviewNewSkillWrite(t *testing.T) {
 	br := NewBackgroundReview(BackgroundReviewConfig{
 		MinTurnsBetweenReviews: 1, AuxLLM: aux, SkillsDir: dir,
 	})
-	br.Advance("resp", nil)
+	br.Advance("resp", nil, false)
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := os.ReadFile(dir + "/my-skill/SKILL.md")
 		return err == nil
@@ -260,7 +260,7 @@ func TestProjectSkillEndToEnd(t *testing.T) {
 		SkillsDir:              dir,
 		WorkDir:                "/data/codes/demo",
 	})
-	br.Advance("resp", nil)
+	br.Advance("resp", nil, false)
 	waitFor(t, 2*time.Second, func() bool {
 		b, err := os.ReadFile(skillPath)
 		return err == nil && strings.Contains(string(b), "补充的规则")

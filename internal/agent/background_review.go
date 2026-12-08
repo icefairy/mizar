@@ -87,45 +87,65 @@ func NewBackgroundReview(cfg BackgroundReviewConfig) *BackgroundReview {
 	return &BackgroundReview{cfg: cfg}
 }
 
-// Advance 每轮调用一次（在 turn 结束后）。
+// Advance 每轮调用一次（在 turn 结束后）——复盘「是否触发」只在此处一轮结束时决定。
 //
 // 语义修正（2026-11-15 审计）：此前 must 先 Start() 才工作，而 Start() 全仓从未
 // 被调用 → 该功能实际完全失效。现在 Enabled() 只看配置（默认开启），不再依赖
 // 后台 loop 是否启动——review 本身就是「每 N 轮起一个一次性 goroutine」，
 // 不需要常驻循环。
-func (br *BackgroundReview) Advance(lastResponse string, msgs []Message) {
+//
+// skillDue：本轮内工具调用迭代是否已达到技能复盘阈值（由调用方从 ReviewSignals
+// 读得）。传 true 时，即便轮次未到期也会在本轮结束时发起一次复盘。返回是否真正发起。
+func (br *BackgroundReview) Advance(lastResponse string, msgs []Message, skillDue bool) bool {
 	if !br.Enabled() || br.cfg.AuxLLM == nil {
-		return
+		return false
 	}
 	br.mu.Lock()
 	br.turnsSinceLastReview++
-	shouldReview := br.turnsSinceLastReview >= br.cfg.MinTurnsBetweenReviews
+	// 统一在「一轮结束后」判定：轮次到期，或本轮累计工具迭代已达技能阈值
+	// （skillDue 由调用方从 ReviewSignals 读得），任一成立才发起一次复盘。
+	shouldReview := br.turnsSinceLastReview >= br.cfg.MinTurnsBetweenReviews || skillDue
 	if shouldReview {
 		br.turnsSinceLastReview = 0
 	}
 	br.mu.Unlock()
 	if !shouldReview {
-		return
+		return false
 	}
-	// 异步触发 review（不阻塞主循环）
-	go br.triggerReview(lastResponse, msgs)
+	return br.tryStartReview(lastResponse, msgs)
 }
 
-// ForceReview 立即触发一次复盘（技能复盘按「工具迭代数」到期，不走轮次计数）。
-// 与 Advance 的区别：不检查轮数阈值、不推进轮次计数——调用方（loop）已经
-// 按 ReviewSignals 的双计数器判定过「该做了」。
+// ForceReview 立即触发一次复盘（显式调用，仍受最小时间间隔约束）。
 func (br *BackgroundReview) ForceReview() {
 	br.ForceReviewWith("", nil)
 }
 
-// ForceReviewWith 带对话素材的立即复盘（技能侧按工具迭代数到期时由 loop 调用）。
-// lastResponse 与 msgs 都为空时退化为「只按项目上下文判断」——信息量有限，
-// 但仍可能更新项目技能（例如补齐构建命令）。
+// ForceReviewWith 带对话素材的立即复盘（显式路径，仍受最小时间间隔约束）。
+// 注意：主循环已改为「一轮结束后统一判定」（见 Advance），不再在工具调用中途
+// 调用本方法触发复盘——中途频繁发起是「小 prompt、0 命中、单价反而更高」的主因。
 func (br *BackgroundReview) ForceReviewWith(lastResponse string, msgs []Message) {
 	if br == nil || !br.Enabled() || br.cfg.AuxLLM == nil {
 		return
 	}
+	br.tryStartReview(lastResponse, msgs)
+}
+
+// tryStartReview 过最小时间间隔闸后异步发起一次复盘，返回是否真正发起。
+// 时间闸在此统一判定：无论轮次到期、技能迭代到期还是显式 Force，都受同一个
+// 15 分钟下限约束，避免短时间重复发起大且 0 命中的旁路请求。
+func (br *BackgroundReview) tryStartReview(lastResponse string, msgs []Message) bool {
+	if !br.Enabled() || br.cfg.AuxLLM == nil {
+		return false
+	}
+	br.mu.Lock()
+	if !br.lastReviewAt.IsZero() && time.Since(br.lastReviewAt) < minReviewInterval {
+		br.mu.Unlock()
+		return false
+	}
+	br.lastReviewAt = time.Now()
+	br.mu.Unlock()
 	go br.triggerReview(lastResponse, msgs)
+	return true
 }
 
 // Interval 返回复盘间隔轮数（供 ReviewSignals 复用同一阈值，避免两处真相）。
@@ -157,14 +177,7 @@ func (br *BackgroundReview) triggerReview(lastResponse string, msgs []Message) {
 	if br.cfg.AuxLLM == nil {
 		return
 	}
-	// 时间闸：即使轮次/迭代计数到期，15 分钟内也只复盘一次（详见 minReviewInterval）。
-	br.mu.Lock()
-	if !br.lastReviewAt.IsZero() && time.Since(br.lastReviewAt) < minReviewInterval {
-		br.mu.Unlock()
-		return
-	}
-	br.lastReviewAt = time.Now()
-	br.mu.Unlock()
+	// 时间闸已上移到 tryStartReview 统一判定（轮次/技能/显式 Force 共用同一闸）。
 
 	// 构建 review prompt
 	reviewPrompt := br.buildReviewPrompt(lastResponse, msgs)

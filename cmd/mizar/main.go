@@ -54,7 +54,7 @@ import (
 	"mizar/internal/win32"
 )
 
-var version = "v0.8.15"
+var version = "v0.8.16"
 
 // 进程内工具调用计数（供 /learn reflect 的「高频工具」洞察；不持久化）。
 var (
@@ -1166,7 +1166,7 @@ func main() {
 		},
 	})
 	if bgReviewEnabled {
-		log.Printf("后台自学习已启用：每 3 轮复盘一次，技能写入 %s，记忆写入 MEMORY.md(project)", skillsDir)
+		log.Printf("后台自学习已启用：每轮结束判定（轮次≥5 且间隔≥15 分钟；技能按工具迭代累计），技能写入 %s，记忆写入 MEMORY.md(project)", skillsDir)
 	} else {
 		log.Printf("后台自学习已关闭（config.json skill_evolution=false）")
 	}

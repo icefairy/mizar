@@ -1079,9 +1079,16 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			}
 		}
 
-		// BackgroundReview：每轮后异步触发 skill/memory 沉淀（🟢 ImpactSafe）
+		// BackgroundReview：仅在「一轮结束后」统一决定是否复盘（轮次到期 或 本轮
+		// 工具迭代累计达技能阈值），触发后清零技能计数。不再在工具调用中途发起。
 		if a.BgReview != nil {
-			a.BgReview.Advance(reply, msgs)
+			skillDue := false
+			if a.ReviewSignals != nil {
+				skillDue = a.ReviewSignals.Signals().SkillReviewDue
+			}
+			if a.BgReview.Advance(reply, msgs, skillDue) && a.ReviewSignals != nil {
+				a.ReviewSignals.CommitSkillReview()
+			}
 		}
 
 		a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
@@ -1133,17 +1140,12 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	q.BeginOperation("tool:" + c.Tool)
 	a.Hooks.fireToolCall(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Tool: c.Tool, Args: c.Args, Reason: c.Reason}, a.logf)
 	a.noteStep("step %d: %s(%s)", qc.Step, c.Tool, truncate(c.Args, 60))
-	// 自学习节奏（P2）：技能复盘看「工具调用迭代数」而不是轮数——
-	// 一次提问里可能连调几十次工具，按轮数永远攒不够。达到阈值时清零并
-	// 让 BackgroundReview 去复盘（二者共用同一份节奏）。
+	// 自学习节奏（P2）：技能复盘看「工具调用迭代数」而不是轮数——一次提问里可能连调
+	// 几十次工具，按轮数永远攒不够。此处只**推进计数**，不在工具调用中途发起复盘；
+	// 何时复盘统一由本轮的结束处（见 BgReview.Advance）决定，避免中途频繁触发大且
+	// 0 命中的旁路请求。
 	if a.ReviewSignals != nil {
-		if skillDue, _ := a.ReviewSignals.OnToolIteration(); skillDue {
-			a.ReviewSignals.CommitSkillReview()
-			if a.BgReview != nil {
-				// 带上当前对话素材，否则复盘只能看到项目名、产不出东西
-				a.BgReview.ForceReviewWith("", msgs)
-			}
-		}
+		a.ReviewSignals.OnToolIteration()
 	}
 
 	// 扩展事件拦截（P-1，对齐 pi）：裁决 hook 可在执行前 deny / rewrite。
