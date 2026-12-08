@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mizar/internal/agent"
 )
 
 // ============================================================================
@@ -35,6 +38,12 @@ type convMessage struct {
 	Tool string `json:"tool,omitempty"`
 	// Args 工具入参（截断后的 JSON 文本）。
 	Args string `json:"args,omitempty"`
+	// CallID 该次工具调用在历史里的稳定 ID（call_<n>）。跨轮恢复时原样复用，
+	// 使重建的 tool_calls[].id / tool_call_id 与当初发给上游的一致（前缀缓存）。
+	CallID string `json:"call_id,omitempty"`
+	// Reply 模型该步的原始输出全文（说明文字 + 控制 JSON），即当初发给上游的
+	// assistant content。同样用于忠实重建；截断按 toolReplyLimit。
+	Reply string `json:"reply,omitempty"`
 	// Reason 模型调用该工具前说的说明文字（如「我先看一下这个文件」）。
 	// 与 Result 分开存：Reason 是模型的意图陈述，Result 是工具的真实输出。
 	Reason string `json:"reason,omitempty"`
@@ -329,11 +338,13 @@ func (s *webStore) appendMsg(id string, m convMessage) {
 	s.appendMsgRaw(id, m, true)
 }
 
-// appendToolMsg 追加一条工具过程消息（只用于展示，不进 LLM 上下文）。
+// appendToolMsg 追加一条工具过程消息。
 // reason 是模型调用工具前说的说明文字（可为空），单独存字段——它是模型的意图，
 // 与工具真实输出（result）语义不同，界面上要分开显示。
+// callID/reply 是「忠实重建」所需的两个字段（见 conversationInitial）：callID 是本次
+// 调用在历史里的稳定 ID，reply 是模型该步的原始输出全文。二者随消息一起落盘。
 // 工具输出可能极长（读文件/命令输出），落盘前按上限截断，避免 webui.json 膨胀。
-func (s *webStore) appendToolMsg(id, tool, args, reason, result string, execErr error) {
+func (s *webStore) appendToolMsg(id, tool, args, callID, reply, reason, result string, execErr error) {
 	if id == "" {
 		return
 	}
@@ -342,6 +353,8 @@ func (s *webStore) appendToolMsg(id, tool, args, reason, result string, execErr 
 		Kind:   "tool",
 		Tool:   tool,
 		Args:   truncateField(args, toolFieldLimit),
+		CallID: callID,
+		Reply:  truncateField(reply, toolReplyLimit),
 		Reason: truncateField(reason, toolReasonLimit),
 		Result: truncateField(result, toolFieldLimit),
 	}
@@ -356,7 +369,46 @@ func (s *webStore) appendToolMsg(id, tool, args, reason, result string, execErr 
 const (
 	toolFieldLimit  = 4000
 	toolReasonLimit = 2000 // 模型说明文字通常较短，留够但不必过大
+	// toolReplyLimit 模型该步原始输出（说明文字 + 控制 JSON）的落盘上限。
+	// 它要参与跨轮历史重建，必须与当初发出的字节一致才能命中前缀缓存，
+	// 因此给得比 reason 宽松（控制 JSON 里可能带较长 args）。
+	toolReplyLimit = 16000
 )
+
+// conversationInitial 把会话历史还原成 LLM 上下文消息列表。
+//
+// 正文消息原样回灌；工具过程（Kind=tool）还原成 assistant(tool_call) +
+// user(tool_result) 成对消息——不能只当展示用数据跳过，否则跨轮请求的历史里
+// 没有工具交换，前缀缓存在「上轮工具段」处必然断裂，每轮只有 system 能命中。
+//
+// 忠实重建：落盘的 CallID/Reply 原样传回（见 agent.ToolExchangeMessagesWith），
+// 使重建消息与上轮真正发给上游的字节一致——否则 tool_calls[].id 与 assistant
+// content 都会变，前缀从工具段起整段失效。缺 CallID/Reply 的旧会话退回现生成。
+//
+// 注意落盘时工具输出按 toolFieldLimit、Reply 按 toolReplyLimit 截断，因此超长
+// 输出（读大文件/长日志/整篇 write）在下一轮仍会与上轮发出的全文不同、在该处断
+// 一次前缀；常见的中短输出不受影响。
+func conversationInitial(c *conversation) []agent.Message {
+	if c == nil {
+		return nil
+	}
+	initial := make([]agent.Message, 0, len(c.Messages))
+	for _, m := range c.Messages {
+		if m.isText() {
+			initial = append(initial, agent.Message{Role: m.Role, Content: m.Content})
+			continue
+		}
+		if m.Kind == "tool" && m.Tool != "" {
+			var execErr error
+			if m.Err != "" {
+				execErr = errors.New(m.Err)
+			}
+			initial = append(initial, agent.ToolExchangeMessagesWith(
+				m.CallID, m.Reply, m.Tool, m.Args, m.Reason, m.Result, execErr)...)
+		}
+	}
+	return initial
+}
 
 // toolSummary 生成工具消息的一行摘要（前端兜底展示 + 会话列表预览用）。
 // 优先展示模型自己的说明（reason），没有才退回展示参数/结果。

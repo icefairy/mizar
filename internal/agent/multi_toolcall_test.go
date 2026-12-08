@@ -82,7 +82,7 @@ func TestRunMultiCallsCarryReasonAndSingleLLMTurn(t *testing.T) {
 	}
 	a := New(llm, pm)
 	// OnToolExchange 会把 reason 一起回传，借此观察
-	a.OnToolExchange = func(tool, args, reason, out string, err error) {
+	a.OnToolExchange = func(tool, args, callID, reply, reason, out string, err error) {
 		reasons = append(reasons, reason)
 	}
 

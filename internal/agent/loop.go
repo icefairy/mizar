@@ -196,11 +196,17 @@ type Agent struct {
 	AskUser func(questionsJSON string) (string, error)
 
 	// OnToolExchange 可选：每次工具真实执行后回调（供调用方持久化工具交换历史）。
-	// tool/args 为调用参数；reason 为模型在调用该工具前说的一句说明文字（可为空）；
+	// tool/args 为调用参数；callID 为本次调用在历史里的稳定 ID（call_<n>）；
+	// reply 为模型本步的原始输出全文（含说明文字与控制 JSON，即真正发给上游的
+	// assistant content）；reason 为从 reply 解析出的一句说明（可为空）；
 	// out/err 为执行结果（err 非空表示工具执行失败，out 可能为部分输出）。
 	// 在工具执行线程同步调用，必须快速返回（勿阻塞/勿做重 IO；落盘请在回调内自行异步或任务结束时批量做）。
 	// 典型用途：TUI/CLI 把工具调用+结果持久化到会话文件，会话恢复后模型能看到之前试过什么。
-	OnToolExchange func(tool, args, reason, out string, err error)
+	//
+	// 落盘方务必保留 callID 与 reply：会话恢复时用它们重建消息，才能与上轮真正发出的
+	// 字节完全一致（否则 tool_calls[].id 与 assistant content 变化，前缀缓存从工具段
+	// 起整段失效）。见 ToolExchangeMessagesWith。
+	OnToolExchange func(tool, args, callID, reply, reason, out string, err error)
 
 	// OnCompact 可选：会话压缩成功后回调（供调用方持久化压缩记录）。
 	// summary 为生成的摘要文本；droppedCount 是被摘要掉的消息条数（按会话消息计数，
@@ -1169,7 +1175,7 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 			})
 			msgs = append(msgs, Message{Role: RoleUser, Content: "工具结果: " + string(b), Kind: KindToolResult, ToolCallID: callID})
 			if a.OnToolExchange != nil {
-				a.OnToolExchange(c.Tool, c.Args, c.Reason, "", errors.New(denyReason))
+				a.OnToolExchange(c.Tool, c.Args, callID, reply, c.Reason, "", errors.New(denyReason))
 			}
 			a.log("%s", q.FormatLog("hook_deny", "tool=", c.Tool))
 			a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
@@ -1259,7 +1265,7 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 			msgs = append(msgs, Message{Role: RoleUser, Content: "工具结果: " + string(b), Kind: KindToolResult, ToolCallID: callID})
 			// 被拒调用落会话历史：用户在 TUI/CLI 里能看到模型试图执行什么、为何被拒
 			if a.OnToolExchange != nil {
-				a.OnToolExchange(c.Tool, c.Args, c.Reason, "", errors.New(denyMsg))
+				a.OnToolExchange(c.Tool, c.Args, callID, reply, c.Reason, "", errors.New(denyMsg))
 			}
 			a.log("%s", q.FormatLog("permission_deny", "mode=", string(a.Permission.Mode()), "tool=", c.Tool))
 			a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
@@ -1275,7 +1281,7 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	q.EndOperation("tool:" + c.Tool)
 	// 工具交换回调：供调用方持久化（会话记录工具调用过程/结果）
 	if a.OnToolExchange != nil {
-		a.OnToolExchange(c.Tool, c.Args, c.Reason, out, err)
+		a.OnToolExchange(c.Tool, c.Args, callID, reply, c.Reason, out, err)
 	}
 	tr := ToolResult{ToolName: c.Tool, Args: c.Args, Output: out}
 	if err != nil {
@@ -1885,23 +1891,43 @@ func respondText(args string) string {
 // reason 为模型在调用工具前说的一句说明文字；非空时写入 tool_call 消息的 Content 中的 reason 字段，
 // 使会话恢复后 UI/LLM 能读到“为什么执行这些命令”。
 func ToolExchangeMessages(tool, args, reason, out string, err error) []Message {
-	// 还原与模型输出同构的工具调用 JSON（callParser 只读 action/tool/args 字段）
-	cc := map[string]any{"action": "tool", "tool": tool, "args": args}
-	if reason != "" {
-		cc["reason"] = reason
+	return ToolExchangeMessagesWith("", "", tool, args, reason, out, err)
+}
+
+// ToolExchangeMessagesWith 是 ToolExchangeMessages 的「忠实重建」版本：
+// callID/reply 由 OnToolExchange 回调给出（会话落盘时保存），恢复历史时原样传入，
+// 使重建出的消息与上轮真正发给上游的字节完全一致——否则 tool_calls[].id 与
+// assistant content 都会变，前缀缓存从工具段起整段失效。
+//
+// callID 为空表示无稳定 ID（旧会话 / 未保存），退回新生成的 ID；
+// reply 为空时退回由 tool/args/reason 合成的控制 JSON（旧行为）。
+func ToolExchangeMessagesWith(callID, reply, tool, args, reason, out string, err error) []Message {
+	var content string
+	if strings.TrimSpace(reply) != "" {
+		// 模型原始输出：与当初发出的 assistant content 一致（说明文字 + 控制 JSON）
+		content = reply
+	} else {
+		// 还原与模型输出同构的工具调用 JSON（callParser 只读 action/tool/args 字段）
+		cc := map[string]any{"action": "tool", "tool": tool, "args": args}
+		if reason != "" {
+			cc["reason"] = reason
+		}
+		b, _ := json.Marshal(cc)
+		content = string(b)
 	}
-	callJSON, _ := json.Marshal(cc)
 	tr, _ := json.Marshal(ToolResult{ToolName: tool, Args: args, Output: out})
 	if err != nil {
 		tr, _ = json.Marshal(ToolResult{ToolName: tool, Args: args, Output: out, Error: err.Error()})
 	}
+	if callID == "" {
+		callID = nextToolCallID()
+	}
 	// 同时写原生字段（ToolCalls/ToolCallID）：会话恢复后按 OpenAI 协议回灌，
 	// 模型才能看到“真的工具调用”，而不是一串 JSON 文本（见 llm.encodeMessages）。
-	callID := nextToolCallID()
 	return []Message{
 		{
 			Role: RoleAssistant, Kind: KindToolCall, ToolName: tool, ToolArgs: args,
-			Content:   string(callJSON),
+			Content:   content,
 			ToolCalls: []ToolCallRef{{ID: callID, Name: tool, Args: args}},
 		},
 		{Role: RoleUser, Kind: KindToolResult, Content: "工具结果: " + string(tr), ToolCallID: callID},

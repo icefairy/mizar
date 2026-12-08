@@ -247,8 +247,8 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 		// 工具交换收集：任务结束时持久化到会话文件，并追加进 a.Initial
 		// （供后续轮次继承上下文 + /compact 读取历史）
 		var exchanges []agent.Message
-		a.OnToolExchange = func(tool, args, reason, out string, err error) {
-			exchanges = append(exchanges, agent.ToolExchangeMessages(tool, args, reason, out, err)...)
+		a.OnToolExchange = func(tool, args, callID, reply, reason, out string, err error) {
+			exchanges = append(exchanges, agent.ToolExchangeMessagesWith(callID, reply, tool, args, reason, out, err)...)
 		}
 		// 压缩记录落盘：否则退出续接时 Load 读回压缩前的全量历史，
 		// 上下文又超窗、每轮重复摘要（压缩成果只活在内存里）。
@@ -303,9 +303,14 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 			fmt.Println()
 		}
 
+		// 持久化基准必须是 input（@ 引用展开后的文本）而不是 trimmed：
+		// 发出去的是 input，历史里存 trimmed 会让「含 @ 引用的那一轮」在下一轮
+		// 以不同字节重新发出，前缀在该 turn 正文处断裂（它之后全部作废）。
+		// 注意 resolveAtRef 只把 @file:x 改写成「读取文件 x」一句指令，并不读入文件内容，
+		// 所以这里的一致性修复只影响该 turn 的文本本身，不涉及文件体积。
 		if *sessionID != "" {
 			// 落盘顺序与循环内消息顺序一致：user → (tool_call, tool_result)* → assistant reply
-			st.Append(*sessionID, agent.Message{Role: agent.RoleUser, Content: trimmed})
+			st.Append(*sessionID, agent.Message{Role: agent.RoleUser, Content: input})
 			for _, msg := range exchanges {
 				st.Append(*sessionID, msg)
 			}
@@ -313,7 +318,8 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 		}
 		// 维护内存历史：否则 /compact 永远读不到历史（"消息不足"），
 		// 且后续轮次上下文丢失（每轮 Run 都从空 Initial 开始）。
-		a.Initial = append(a.Initial, agent.Message{Role: agent.RoleUser, Content: trimmed})
+		// 与落盘同理，存 input（实际发出的字节）以保证前缀可复用。
+		a.Initial = append(a.Initial, agent.Message{Role: agent.RoleUser, Content: input})
 		a.Initial = append(a.Initial, exchanges...)
 		a.Initial = append(a.Initial, agent.Message{Role: agent.RoleAssistant, Content: reply})
 	}

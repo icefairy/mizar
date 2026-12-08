@@ -1453,8 +1453,8 @@ func (m *tuiModel) startTask(input string) {
 	m.liveMu.Lock()
 	m.toolLog = nil
 	m.liveMu.Unlock()
-	m.agent.OnToolExchange = func(tool, args, reason, out string, err error) {
-		msgs := agent.ToolExchangeMessages(tool, args, reason, out, err)
+	m.agent.OnToolExchange = func(tool, args, callID, reply, reason, out string, err error) {
+		msgs := agent.ToolExchangeMessagesWith(callID, reply, tool, args, reason, out, err)
 		m.liveMu.Lock()
 		m.toolLog = append(m.toolLog, msgs...)
 		m.liveMu.Unlock()

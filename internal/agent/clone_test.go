@@ -20,7 +20,7 @@ func TestCloneSharesProcessServicesIsolatesRunState(t *testing.T) {
 		StatsData:      &StatsDataRef{},
 		Jobs:           nil,
 		OnLLMStream:    func(step int, d StreamDelta) {},
-		OnToolExchange: func(tool, args, reason, out string, err error) {},
+		OnToolExchange: func(tool, args, callID, reply, reason, out string, err error) {},
 		OnCompact:      func(summary string, dropped, before int) {},
 	}
 

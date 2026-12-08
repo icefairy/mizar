@@ -1,3 +1,28 @@
+## [未发布] — 2026-12-08 前缀缓存：会话历史忠实重建（工具交换 + @引用落盘）
+
+### ⚡ 成本/缓存优化
+
+- **WebUI 跨轮历史回灌工具交换**：此前恢复会话只注入正文消息，工具过程只作展示用数据
+  丢弃，导致跨轮请求的历史里没有工具交换——前缀缓存在「上轮工具段」处必然断裂，每轮只有
+  system 能命中。现在 `conversationInitial`（`internal/server/webstore.go`）按落盘顺序
+  把 `Kind=tool` 消息还原成 `assistant(tool_call)` + `user(tool_result)` 成对消息。
+- **忠实重建（关键）**：`OnToolExchange` 回调新增 `callID` / `reply` 两个参数，WebUI 一并
+  落盘（`convMessage.CallID` / `.Reply`，`Reply` 上限 `toolReplyLimit`=16000 字节），恢复时
+  经新增的 `agent.ToolExchangeMessagesWith` 原样传回。若不保留这两项，重建出的
+  `tool_calls[].id` 与 assistant content 会变，前缀仍从工具段起整段失效——只回灌工具交换
+  而不做忠实重建，收益为零。
+- **经典 CLI（`mizar` 交互模式）历史基准修正**：会话落盘与 `a.Initial` 此前存 `trimmed`
+  原文，但实际发出的是 `resolveAtRef` 展开后的文本；凡含 `@file:`/`@dir:` 引用的那一轮，
+  下一轮会以不同字节重新发出、前缀在该 turn 正文处断裂。现两处统一存展开后的 `input`。
+  注：`resolveAtRef` 只是把 `@file:x` 改写成「读取文件 x」一句指令，**不读入文件内容**，
+  因此该修复只涉及该 turn 的文本本身。
+
+### 🧪 测试
+
+- 新增 `internal/server/webstore_initial_test.go`：工具交换还原、call id 配对、错误还原、
+  纯正文不受影响、落盘 callID/reply 原样复用（含"两次恢复逐字节相同"的确定性断言）、
+  旧会话缺 callID 时回退生成。
+
 ## [未发布] — 2026-12-08 /config 全面表驱动：所有运行配置项可查看/修改
 
 ### ✨ 功能

@@ -37,7 +37,7 @@ func TestAppendToolMsgPersists(t *testing.T) {
 	st := newWebStore(filepath.Join(dir, "webui.json"))
 	c := st.create("agent")
 
-	st.appendToolMsg(c.ID, "read", `{"path":"/tmp/a.txt"}`, "我先看一下这个文件", "文件内容 ABC", nil)
+	st.appendToolMsg(c.ID, "read", `{"path":"/tmp/a.txt"}`, "call_1", "", "我先看一下这个文件", "文件内容 ABC", nil)
 
 	got := st.get(c.ID)
 	if got == nil || len(got.Messages) != 1 {
@@ -66,7 +66,7 @@ func TestAppendToolMsgPersists(t *testing.T) {
 func TestAppendToolMsgError(t *testing.T) {
 	st := newWebStore(filepath.Join(t.TempDir(), "webui.json"))
 	c := st.create("agent")
-	st.appendToolMsg(c.ID, "bash", `{"command":"boom"}`, "", "", errors.New("exit status 1"))
+	st.appendToolMsg(c.ID, "bash", `{"command":"boom"}`, "call_2", "", "", "", errors.New("exit status 1"))
 	m := st.get(c.ID).Messages[0]
 	if m.Err == "" || !strings.Contains(m.Err, "exit status 1") {
 		t.Fatalf("err=%q", m.Err)
@@ -81,7 +81,7 @@ func TestAppendToolMsgTruncates(t *testing.T) {
 	st := newWebStore(filepath.Join(t.TempDir(), "webui.json"))
 	c := st.create("agent")
 	huge := strings.Repeat("x", toolFieldLimit+500)
-	st.appendToolMsg(c.ID, "read", "", "", huge, nil)
+	st.appendToolMsg(c.ID, "read", "", "call_3", "", "", huge, nil)
 	m := st.get(c.ID).Messages[0]
 	if len(m.Result) >= len(huge) {
 		t.Fatalf("未截断: len=%d", len(m.Result))
@@ -121,7 +121,7 @@ func TestToolMsgVisibleOverAPI(t *testing.T) {
 	defer ts.Close()
 	c := srv.web.store.create("agent")
 	srv.web.store.appendMsg(c.ID, convMessage{Role: "user", Content: "读文件"})
-	srv.web.store.appendToolMsg(c.ID, "read", `{"path":"/a"}`, "先看一下", "ABC", nil)
+	srv.web.store.appendToolMsg(c.ID, "read", `{"path":"/a"}`, "call_4", "", "先看一下", "ABC", nil)
 	srv.web.store.appendMsg(c.ID, convMessage{Role: "assistant", Content: "内容是 ABC"})
 
 	res := getConvWithCookies(t, ts.URL+"/web/api/conversation?id="+c.ID, cookies)

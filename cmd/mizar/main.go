@@ -3118,8 +3118,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				runRec = rec
 			}
 		}
-		a.OnToolExchange = func(tool, args, reason, out string, err error) {
-			exchanges = append(exchanges, agent.ToolExchangeMessages(tool, args, reason, out, err)...)
+		a.OnToolExchange = func(tool, args, callID, reply, reason, out string, err error) {
+			exchanges = append(exchanges, agent.ToolExchangeMessagesWith(callID, reply, tool, args, reason, out, err)...)
 			if runRec != nil {
 				ti := systask.TraceItem{At: time.Now().Format("15:04:05"), Tool: tool, Args: truncateArgs(args), Reason: reason}
 				if err != nil {

@@ -107,7 +107,7 @@ func TestTerminatingToolOutputRecordedInHistory(t *testing.T) {
 		Run:         func(string) (string, error) { return "RESULT-XYZ", nil },
 	})
 	var got []Message
-	a.OnToolExchange = func(tool, args, reason, out string, err error) {
+	a.OnToolExchange = func(tool, args, callID, reply, reason, out string, err error) {
 		got = append(got, ToolExchangeMessages(tool, args, reason, out, err)...)
 	}
 	if _, err := a.Run("do it"); err != nil {
