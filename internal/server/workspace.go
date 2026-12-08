@@ -229,6 +229,12 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	convID := strings.TrimSpace(r.URL.Query().Get("conversation_id"))
+	// attach=1：本次上传是「附加到当前待发消息」用（粘贴/拖入/📎 附件），
+	// 文件落盘后不在会话历史里插「已上传…」文本——用户会把 @file 引用随自己的
+	// 文字一起发出，历史只该有那条真正的用户消息。工作空间面板的普通上传
+	// （不带 attach）保持原语义：插一条 notice 让模型下轮知道有这些文件。
+	attachQ := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("attach")))
+	attach := attachQ == "1" || attachQ == "true" || attachQ == "on" || attachQ == "yes"
 	if convID != "" && s.web.store.get(convID) == nil {
 		errJSON(w, http.StatusNotFound, "会话不存在")
 		return
@@ -317,6 +323,7 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 往会话里插一条普通文本，让模型下一轮知道工作空间里有这些文件。
+	// attach 上传不插（见上：这类文件会随用户下一条消息的 @file 引用一起发送）。
 	names := make([]string, 0, len(saved))
 	for _, f := range saved {
 		names = append(names, fmt.Sprintf("%v", f["name"]))
@@ -325,8 +332,10 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 	if len(notice) > 300 {
 		notice = notice[:300] + "…"
 	}
-	// touchTitle=false：上传提示不能抢走「新会话」的标题（首条真实提问才该成为标题）。
-	s.web.store.appendMsgRaw(convID, convMessage{Role: "user", Content: notice}, false)
+	if !attach {
+		// touchTitle=false：上传提示不能抢走「新会话」的标题（首条真实提问才该成为标题）。
+		s.web.store.appendMsgRaw(convID, convMessage{Role: "user", Content: notice}, false)
+	}
 	// image_vision：read 工具能否把图片作为视觉附件回传（config image_read=true）。
 	// 前端据此提示用户「贴了图但模型看不了」，否则会得到「图片内容读不出来」的困惑。
 	writeJSON(w, http.StatusOK, map[string]any{

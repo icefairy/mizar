@@ -576,3 +576,33 @@ func TestWorkspaceCleanupDefaultsDays(t *testing.T) {
 		t.Fatalf("新目录应保留: %v", err)
 	}
 }
+
+// attach=1 的上传不应往会话历史插「已上传…」文本（这类文件随用户下一条
+// 消息的 @file 引用一起发送，历史里只该有那条真正的用户消息）；不带 attach
+// 的工作空间上传仍保留提示文本。
+func TestWorkspaceUploadAttachDoesNotWriteHistory(t *testing.T) {
+	srv, _ := newWorkspaceTestServer(t)
+	conv := srv.web.store.create("agent")
+	base := "/web/api/workspace/upload?conversation_id=" + conv.ID
+
+	// attach=1
+	rec := httptest.NewRecorder()
+	srv.handleWorkspaceUpload(rec, uploadReq(t, "", base+"&attach=1", map[string]string{"a.png": "x"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("attach upload code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if n := len(srv.web.store.get(conv.ID).Messages); n != 0 {
+		t.Fatalf("attach 上传不应写历史，实际有 %d 条消息", n)
+	}
+
+	// 普通上传（工作空间面板）
+	rec = httptest.NewRecorder()
+	srv.handleWorkspaceUpload(rec, uploadReq(t, "", base, map[string]string{"b.png": "y"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("plain upload code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	msgs := srv.web.store.get(conv.ID).Messages
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Content, "已上传") {
+		t.Fatalf("普通上传应写一条「已上传…」提示，实际 %+v", msgs)
+	}
+}

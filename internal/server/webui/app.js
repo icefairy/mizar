@@ -1916,7 +1916,9 @@
       const fd = new FormData();
       list.forEach((f) => fd.append("file", f));
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/web/api/workspace/upload?conversation_id=" + encodeURIComponent(conv));
+      const upURL = "/web/api/workspace/upload?conversation_id=" + encodeURIComponent(conv) +
+        (attach ? "&attach=1" : "");
+      xhr.open("POST", upURL);
       xhr.upload.onprogress = (ev) => {
         if (!ev.lengthComputable) return;
         const pct = Math.round(ev.loaded / ev.total * 100);
@@ -2042,7 +2044,10 @@
     });
   }
   if (attachBtn) attachBtn.addEventListener("click", () => fileInput && fileInput.click());
-  if (fileInput) fileInput.addEventListener("change", () => { uploadFiles(fileInput.files); fileInput.value = ""; });
+  // 📎 附件按钮与粘贴/拖入同语义：文件挂到「待发送附件」，随用户文字一起发出（
+  // 输入框上方显示缩略图预览），不往会话历史插「已上传…」文本。工作空间面板的
+  // 上传按钮（wsFileInput）保留原语义：把文件放进工作空间并留一条历史提示。
+  if (fileInput) fileInput.addEventListener("change", () => { uploadFiles(fileInput.files, { attach: true }); fileInput.value = ""; });
   if (wsUploadBtn) wsUploadBtn.addEventListener("click", () => wsFileInput && wsFileInput.click());
   if (wsFileInput) wsFileInput.addEventListener("change", () => { uploadFiles(wsFileInput.files); wsFileInput.value = ""; });
   if (wsBtn) wsBtn.addEventListener("click", openWsPanel);
