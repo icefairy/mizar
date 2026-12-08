@@ -13,10 +13,12 @@ package main
 //  2. 有东西绕过 tcell 直接往终端写（第三方库 log、子进程输出、终端自身的
 //     提示）。tcell 认为那些格子还是自己画的，增量重绘不会覆盖 → 残留。
 //
-// 策略：每 screenWatchInterval 检查一次
-//   - 尺寸变了（screen.Size() 与上次记录不同）→ 立即 Sync + 全量重绘；
-//   - 用户空闲（≥ screenIdleResync 没有按键）且距上次 Sync 够久 → 也 Sync 一次，
-//     兜底清掉成 2 类残留。忙时不打扰，避免与输入/流式渲染抢事件循环。
+// 策略：每 screenWatchInterval 检查一次，尺寸变了（screen.Size() 与上次记录
+// 不同）就立即 Sync + 全量重绘。
+//
+// 早期版本还有一条「空闲兜底」：安静若干秒就无条件 Sync 一次。它在没有任何
+// 输入时每隔十几秒把整屏重写一遍（肉眼可见的整屏闪一下），对静态画面毫无
+// 必要，已移除。
 
 import (
 	"runtime"
@@ -26,13 +28,7 @@ import (
 	"mizar/internal/diag"
 )
 
-const (
-	screenWatchInterval = 2 * time.Second
-	// screenIdleResync 空闲多久后自动整屏重画一次（兜底清除残留文字）。
-	screenIdleResync = 5 * time.Second
-	// screenMinSyncGap 两次自动重画的最小间隔（防止频繁全屏 Sync 造成闪烁）。
-	screenMinSyncGap = 10 * time.Second
-)
+const screenWatchInterval = 2 * time.Second
 
 // startScreenWatchdog 启动屏幕看门狗（Run 内调用一次）。
 // 用 m.watchStop 退出，避免 goroutine 泄漏到下一个 Run。
@@ -43,7 +39,6 @@ func (m *tuiModel) startScreenWatchdog() {
 		ticker := time.NewTicker(screenWatchInterval)
 		defer ticker.Stop()
 		var lastW, lastH int
-		lastSync := time.Now()
 		if m.scr != nil {
 			lastW, lastH = m.scr.Size()
 		}
@@ -60,22 +55,11 @@ func (m *tuiModel) startScreenWatchdog() {
 					lastW, lastH = w, h
 					diag.Logf("tui", "看门狗：终端尺寸变化 %dx%d → 整屏重画", w, h)
 					m.requestResyncFromGoroutine()
-					lastSync = time.Now()
 					continue
 				}
-				// 空闲兜底：无按键、未在跑任务、未流式输出、不在拷贝模式
-				// （拷贝模式重画会重置选区与光标，绝不能打扰）。
-				if m.loading || m.streamBusy() || m.pasteBurstActive() || m.copyMode {
-					continue
-				}
-				idle := time.Since(m.lastKeyAt)
-				if m.lastKeyAt.IsZero() {
-					idle = screenIdleResync
-				}
-				if idle >= screenIdleResync && time.Since(lastSync) >= screenMinSyncGap {
-					m.requestResyncFromGoroutine()
-					lastSync = time.Now()
-				}
+				// 空闲兜底整屏重画已移除：它会在无任何操作时周期性触发 tcell Sync，
+				// 表现为「界面隔一阵整个刷一下」。尺寸变化触发的 Sync（上一个分支）
+				// 足以清除右半边残留文字，静态画面无需周期性全屏重写。
 			}
 		}
 	}()
