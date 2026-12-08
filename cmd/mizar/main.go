@@ -2081,7 +2081,7 @@ func main() {
 	})
 	a.Commands.Register(agent.Command{
 		Name:        "chat",
-		Description: "裸聊：不注入任何提示词直接问模型（/chat <内容>，不带会话历史、不落盘）",
+		Description: "直连对话：不注入任何提示词直接问模型（/chat <内容>，不带会话历史、不落盘）",
 		Timeout:     10 * time.Minute,
 		Ack:         "正在请求模型…",
 		Run: func(args string) (string, error) {
@@ -2093,7 +2093,7 @@ func main() {
 				Messages: []llm.AIChatMsg{{Role: "user", Content: q}},
 			})
 			if err != nil {
-				return "", fmt.Errorf("裸聊请求失败: %w", err)
+				return "", fmt.Errorf("直连对话请求失败: %w", err)
 			}
 			return strings.TrimSpace(reply), nil
 		},

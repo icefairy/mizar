@@ -570,7 +570,7 @@ curl -X POST localhost:3003/admin/switch -d '{"service":"ws","enabled":false}' \
 ⚠ 上下文超限：已临时裁剪 40% 历史消息（保留 12 条），原始记录仍完整保存在会话文件中
 ```
 
-#### 7.4 裸聊（`/chat`）
+#### 7.4 直连对话（`/chat`）
 
 有时你只想直接问模型一句话，不想要系统提示词、工具定义、技能索引、会话历史任何干扰：
 
@@ -864,7 +864,7 @@ chmod +x mizar
   # /permission                    权限门禁：/permission default 后写类与危险命令执行前弹确认（auto|default|acceptEdits|plan）
   # /subagents                     查看子任务列表与状态（delegate_task 派发的子代理，运行中含最近一步）
   # /compact                       立即压缩上下文（可附摘要指引）
-  # /chat <内容>                    裸聊：不注入任何提示词直接问模型
+  # /chat <内容>                    直连对话：不注入任何提示词直接问模型
   # !ls -la                         本地 bash 直执行：!开头直接运行，命令+输出纳入对话历史
   # /checkupdate                   检查是否有新版本（只提醒，不自动更新）
   # /zig                           查看内嵌 Zig 工具链状态（版本/是否内嵌/是否已释放）
