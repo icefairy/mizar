@@ -212,17 +212,18 @@ func TestWorkspaceRootValidation(t *testing.T) {
 	}
 }
 
-func TestAgentForSetsWorkspaceWorkDir(t *testing.T) {
+// TestAgentForKeepsProcessWorkDir Web 会话不再把 WorkDir 强制锚到会话上传目录：
+// 会话实例应与主实例一致地使用进程级工作目录（上传文件以绝对路径引用）。
+func TestAgentForKeepsProcessWorkDir(t *testing.T) {
 	srv, root := newWorkspaceTestServer(t)
 	conv := srv.web.store.create("agent")
+	convDir := filepath.Join(root, conv.ID)
 	a := srv.agentFor(conv.ID)
-	want := filepath.Join(root, conv.ID)
-	if a.WorkDir != want {
-		t.Fatalf("WorkDir=%q want %q", a.WorkDir, want)
+	if a.WorkDir == convDir {
+		t.Fatalf("web agent WorkDir should not be forced to conv workspace: %q", a.WorkDir)
 	}
-	// 非 Web 入口（空 convID）不应被改成工作空间目录
-	if srv.agentFor("").WorkDir == want {
-		t.Fatal("non-web agent should not get workspace WorkDir")
+	if a.WorkDir != srv.agent.WorkDir {
+		t.Fatalf("web agent WorkDir=%q want process workdir %q", a.WorkDir, srv.agent.WorkDir)
 	}
 }
 

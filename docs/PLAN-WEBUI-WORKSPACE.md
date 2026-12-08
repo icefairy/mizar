@@ -1,3 +1,7 @@
+> **2026-12-09 更新**：本文中的「WorkDir 强制锚到会话目录」与「resolvePath 越界拒绝」
+> 两条已撤销——Web 会话继承进程工作目录，内置文件工具不再限制在 cwd 内。
+> 上传/清理仍按 per-conv 目录进行。详见 docs/changelog.md 当日条目。
+
 # Mizar Web UI · 文件上传与工作空间规划
 
 > **工作目录策略（2026-11-25 确认）：始终隔离** —— 所有 Web 会话的 Agent WorkDir

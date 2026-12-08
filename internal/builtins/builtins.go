@@ -68,7 +68,7 @@ func toolBash() plugins.Tool {
 		// 跨平台 shell 选择：Unix bash/sh，Windows PowerShell(pwsh/5.1)→cmd。
 		// pi-lens-ignore: go-command-injection (bash tool is designed to execute shell commands)
 		cmd := shell.Command(p.Command)
-		// per-call 工作目录：Web 会话按 <workspace>/<convID> 执行；cwd 为空保持进程 cwd。
+		// per-call 工作目录：相对路径按会话 WorkDir 解析（绝对路径不受限）；cwd 为空保持进程 cwd。
 		if cwd != "" {
 			if err := os.MkdirAll(cwd, 0o755); err == nil {
 				cmd.Dir = cwd

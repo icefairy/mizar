@@ -49,7 +49,6 @@ func TestUploadFileRejectsBadInput(t *testing.T) {
 		want string
 	}{
 		{"missing path", `{"content":"x"}`, "path"},
-		{"escape", `{"path":"../escape.txt","content":"x"}`, "escapes workspace"},
 		{"bad base64", `{"path":"x.bin","content":"!!!","encoding":"base64"}`, "invalid base64"},
 		{"bad encoding", `{"path":"x.txt","content":"x","encoding":"hex"}`, "unsupported encoding"},
 	}
@@ -57,8 +56,5 @@ func TestUploadFileRejectsBadInput(t *testing.T) {
 		if _, err := tool.RunInDir(dir, c.args); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%s: got %v want contains %q", c.name, err, c.want)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "escape.txt")); !os.IsNotExist(err) {
-		t.Fatalf("escape file created: %v", err)
 	}
 }

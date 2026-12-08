@@ -21,9 +21,14 @@ func TestResolvePathBoundary(t *testing.T) {
 	if _, err := resolvePath(base, filepath.Join(base, "sub", "b.txt")); err != nil {
 		t.Fatalf("inside absolute should be allowed: %v", err)
 	}
-	for _, bad := range []string{"../escape.txt", "../../etc/passwd", "/etc/passwd", filepath.Join(base, "..", "x")} {
-		if _, err := resolvePath(base, bad); err == nil {
-			t.Fatalf("expected escape rejection for %q", bad)
+	// 相对路径可以带 .. 跳出 cwd（不再强制隔离）
+	if got, err := resolvePath(base, "../escape.txt"); err != nil || got != filepath.Join(filepath.Dir(base), "escape.txt") {
+		t.Fatalf("relative .. should resolve outside cwd: %q %v", got, err)
+	}
+	// 绝对路径可以指向 cwd 之外（如项目目录、/etc）
+	for _, outside := range []string{"/etc/passwd", filepath.Join(filepath.Dir(base), "x")} {
+		if got, err := resolvePath(base, outside); err != nil || got != filepath.Clean(outside) {
+			t.Fatalf("absolute outside cwd should pass through: %q %v", got, err)
 		}
 	}
 	// 解析时应顺手建好工作空间目录
@@ -44,13 +49,17 @@ func TestFileToolsHonorCwd(t *testing.T) {
 	if err != nil || !strings.Contains(out, "from A") {
 		t.Fatalf("read in A: %q %v", out, err)
 	}
-	// 同一个相对文件名在 B 会话读不到 A 的文件（per-conv 隔离）
+	// 同一个相对文件名在 B 会话仍按 B 的 cwd 解析，看不到 A 的文件
 	if _, err := readTool.RunInDir(convB, `{"path":"note.txt"}`); err == nil {
 		t.Fatal("read in B should not see A's file")
 	}
-	// 越界读取被拒绝
-	if _, err := readTool.RunInDir(convA, `{"path":"../../etc/passwd"}`); err == nil || !strings.Contains(err.Error(), "escapes workspace") {
-		t.Fatalf("escape should be rejected, got %v", err)
+	// 绝对路径可以读到 cwd 之外的文件（内置文件工具不限制在 cwd 内）
+	if err := os.WriteFile(filepath.Join(filepath.Dir(convA), "outside.txt"), []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = readTool.RunInDir(convA, `{"path":"`+filepath.Join(filepath.Dir(convA), "outside.txt")+`"}`)
+	if err != nil || !strings.Contains(out, "outside") {
+		t.Fatalf("absolute path outside cwd should be readable: %q %v", out, err)
 	}
 	// Run（cwd 空）保持老行为：在进程 cwd 下解析
 	if _, err := resolvePath("", "note.txt"); err != nil {

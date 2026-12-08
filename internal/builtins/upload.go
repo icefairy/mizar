@@ -20,7 +20,7 @@ const uploadMaxBytes = 32 << 20
 func toolUploadFile() plugins.Tool {
 	const desc = "Create a file from text or base64 content (auto-creates parent dirs). " +
 		"Use encoding=base64 for binary files. Args: {path: string, content: string, encoding?: \"text\"|\"base64\"(default text)}. " +
-		"Max decoded size 32MB. Path is relative to the workspace/workdir and cannot escape it."
+		"Max decoded size 32MB. Relative paths resolve against the current workdir."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Path     string `json:"path"`

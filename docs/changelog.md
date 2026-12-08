@@ -1,3 +1,23 @@
+## [未发布] — 2026-12-09 WebUI 取消 workdir 强制隔离，文件工具放开 cwd 限制
+
+### 🔧 行为调整
+
+- **WebUI 不再把 WorkDir 强制锚到会话上传目录**：`internal/server/server.go` 的
+  `agentFor` 之前每次取会话实例都把 `a.WorkDir` 改成 `<workspace_root>/<convID>`，
+  等于把 Web 会话的整个工作目录锁在 `~/.mizar/workspaces/<convID>` 下，看不到项目代码。
+  现在会话实例直接继承进程级工作目录（与 CLI/TUI 一致）。上传文件仍落在
+  `<workspace_root>/<convID>/`，前端以绝对路径（`@file:<abs>`）引用即可访问。
+- **内置文件工具不再限制在 cwd 内**：`internal/builtins/workspace.go` 的 `resolvePath`
+  取消越界校验——相对路径仍按 cwd 拼接（方便模型写"当前目录"），绝对路径一律放行，
+  可以读项目目录、`/tmp` 等 cwd 之外的位置。`upload_file` 描述同步改为
+  "Relative paths resolve against the current workdir"。
+
+### 🧪 测试
+
+- `TestResolvePathBoundary` / `TestFileToolsHonorCwd` 改为断言绝对路径与 `../` 可正常解析；
+  `TestUploadFileRejectsBadInput` 移除 escape 用例；新增 `TestAgentForKeepsProcessWorkDir`
+  锁定 Web 会话 WorkDir 与主实例一致。
+
 ## [未发布] — 2026-12-08 前缀缓存：会话历史忠实重建（工具交换 + @引用落盘）
 
 ### ⚡ 成本/缓存优化
