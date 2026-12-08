@@ -1,14 +1,18 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"mizar/internal/agent"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 )
 
 // ============================================================================
@@ -89,6 +93,30 @@ func validConvID(id string) bool {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
 		default:
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeConvID 判断目录名是否「像 mizar 生成的会话 ID」：
+// 形如 c20261207184708 36eb5bb9（"c" + 14 位时间 + 十六进制随机串，见 webstore.newConv）。
+//
+// 为什么清理/统计要用它而不是 validConvID：validConvID 只挡非法字符，
+// 用户手工放在工作空间根目录里的 photos/、notes/ 也能通过；若照它清理，
+// 会把用户的私人目录当"会话工作空间"删掉。这里要求严格的 ID 形态，宁可漏统计。
+func looksLikeConvID(id string) bool {
+	if len(id) < 15 || len(id) > 64 || id[0] != 'c' {
+		return false
+	}
+	for i := 1; i <= 14; i++ {
+		if id[i] < '0' || id[i] > '9' {
+			return false
+		}
+	}
+	for i := 15; i < len(id); i++ {
+		c := id[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
 			return false
 		}
 	}
@@ -280,7 +308,9 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 			errJSON(w, http.StatusBadRequest, serr.Error())
 			return
 		}
-		saved = append(saved, map[string]any{"name": base, "saved_as": base, "size": n})
+		// path 给前端做「随消息一起发送」的引用（@file:<abs>）：模型据路径调 read/
+		// image_describe 处理。工作空间根目录始终是绝对路径，dst 可直接下发。
+		saved = append(saved, map[string]any{"name": base, "saved_as": base, "size": n, "path": dst})
 	}
 	if len(saved) == 0 {
 		errJSON(w, http.StatusBadRequest, "没有收到文件")
@@ -297,7 +327,12 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// touchTitle=false：上传提示不能抢走「新会话」的标题（首条真实提问才该成为标题）。
 	s.web.store.appendMsgRaw(convID, convMessage{Role: "user", Content: notice}, false)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": saved, "notice": notice})
+	// image_vision：read 工具能否把图片作为视觉附件回传（config image_read=true）。
+	// 前端据此提示用户「贴了图但模型看不了」，否则会得到「图片内容读不出来」的困惑。
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "files": saved, "notice": notice,
+		"image_vision": agent.ImageVisionEnabled(),
+	})
 }
 
 // writeUploadPart 把一份 multipart 文件写到 dst（同目录临时文件 + 原子 rename）。
@@ -358,7 +393,13 @@ func (s *Server) handleWorkspaceDownload(w http.ResponseWriter, r *http.Request)
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+urlPathEscape(name))
+	// 默认下载（attachment）；?inline=1 供 <img>/<video> 直接预览（如已附加图片缩略图），
+	// 否则浏览器会把 attachment 当下载处理，预览区显示裂图。
+	if r.URL.Query().Get("inline") == "" {
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+urlPathEscape(name))
+	} else {
+		w.Header().Set("Content-Disposition", "inline")
+	}
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
@@ -419,4 +460,183 @@ func urlPathEscape(s string) string {
 		fmt.Fprintf(&b, "%%%02X", c)
 	}
 	return b.String()
+}
+
+// ============================================================================
+// 工作空间占用统计与清理
+//
+// 背景：粘贴的图片按会话落在 <root>/<会话ID>/，删会话会级联清理，但「不删的
+// 旧会话」会一直占着磁盘。这里提供两件事：
+//   - usage：显示总占用 / 每个会话占用 / 最后活跃时间（只读，随时可看）
+//   - cleanup：按「最后活跃早于 N 天」列出候选（dry_run）或真正删除
+//
+// 安全约束（都不可回退，宁可保守）：
+//   - 只处理 <root> 下的一层 <convID> 目录，绝不递归到 root 之上、不碰 root 本身
+//   - 正在运行的会话目录一律跳过（它可能正被 Agent 当 cwd 用）
+//   - 必须先 dry_run 预览，前端把清单交给用户确认后才真删
+// ============================================================================
+
+// workspaceDirInfo 单个会话目录的占用与活跃时间。
+type workspaceDirInfo struct {
+	ConvID   string `json:"conv_id"`
+	Bytes    int64  `json:"bytes"`
+	Files    int    `json:"files"`
+	LastMod  int64  `json:"last_mod"`  // 目录内文件的最大 mtime（Unix 秒）
+	ConvLive bool   `json:"conv_live"` // 该会话是否仍存在于会话存储
+	Running  bool   `json:"running"`   // 该会话当前是否有活跃任务
+	AgeDays  int    `json:"age_days"`  // 距今天数（按 LastMod）
+}
+
+// scanWorkspaceDirs 扫描 root 下所有会话目录，返回每个目录的占用与活跃时间。
+//
+// 「最后活跃」取目录内所有文件 mtime 的最大值，而不是目录自身 mtime：
+// 目录 mtime 只反映「目录项变动」（新增/删除文件），修改已有文件不改它；
+// 取文件最大值更接近用户实际使用时间。
+func (s *Server) scanWorkspaceDirs() []workspaceDirInfo {
+	root := filepath.Clean(s.workspaceRoot())
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	now := time.Now()
+	var out []workspaceDirInfo
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		convID := e.Name()
+		if !looksLikeConvID(convID) {
+			continue // 非会话目录（用户手工放的 photos/ notes/ 等）不参与统计与清理
+		}
+		dir := filepath.Join(root, convID)
+		if !strings.HasPrefix(dir, root+string(os.PathSeparator)) {
+			continue
+		}
+		info := workspaceDirInfo{ConvID: convID}
+		var maxMod time.Time
+		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return nil
+			}
+			fi, ferr := d.Info()
+			if ferr != nil {
+				return nil
+			}
+			info.Files++
+			info.Bytes += fi.Size()
+			if mt := fi.ModTime(); mt.After(maxMod) {
+				maxMod = mt
+			}
+			return nil
+		})
+		if maxMod.IsZero() {
+			// 空目录：退回目录自身 mtime，避免显示成 1970
+			if fi, serr := os.Stat(dir); serr == nil {
+				maxMod = fi.ModTime()
+			}
+		}
+		info.LastMod = maxMod.Unix()
+		info.AgeDays = int(now.Sub(maxMod).Hours() / 24)
+		info.ConvLive = s.web.store.exists(convID)
+		info.Running = s.runLiveFor(convID)
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Bytes > out[j].Bytes })
+	return out
+}
+
+// handleWorkspaceUsage GET /web/api/workspace/usage
+// → { root, total_bytes, dir_count, dirs: [...] }
+func (s *Server) handleWorkspaceUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	dirs := s.scanWorkspaceDirs()
+	if dirs == nil {
+		dirs = []workspaceDirInfo{}
+	}
+	var total int64
+	var files int
+	for _, d := range dirs {
+		total += d.Bytes
+		files += d.Files
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"root":        s.workspaceRoot(),
+		"total_bytes": total,
+		"file_count":  files,
+		"dir_count":   len(dirs),
+		"dirs":        dirs,
+	})
+}
+
+// handleWorkspaceCleanup POST /web/api/workspace/cleanup
+// body { days: 30, dry_run: true|false }
+// → { ok, dry_run, days, removed:[{conv_id,bytes}], skipped_running:[], freed_bytes }
+//
+// 规则：删除「最后活跃早于 days 天」的会话目录。dry_run=true 只列清单不删，
+// 前端必须先用它给用户确认（删除不可恢复）。
+func (s *Server) handleWorkspaceCleanup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Days   int  `json:"days"`
+		DryRun bool `json:"dry_run"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		errJSON(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	days := body.Days
+	if days < 1 {
+		days = 30
+	}
+	if days < 1 {
+		errJSON(w, http.StatusBadRequest, "days 必须 >= 1")
+		return
+	}
+	root := filepath.Clean(s.workspaceRoot())
+	removed := []map[string]any{}
+	skipped := []map[string]any{}
+	var freed int64
+	for _, d := range s.scanWorkspaceDirs() {
+		if d.AgeDays < days {
+			continue
+		}
+		if d.Running {
+			skipped = append(skipped, map[string]any{"conv_id": d.ConvID, "reason": "任务运行中"})
+			continue
+		}
+		// 二次校验路径，防越界删除
+		dir := filepath.Join(root, d.ConvID)
+		if !strings.HasPrefix(dir, root+string(os.PathSeparator)) {
+			skipped = append(skipped, map[string]any{"conv_id": d.ConvID, "reason": "路径异常"})
+			continue
+		}
+		if !body.DryRun {
+			if err := os.RemoveAll(dir); err != nil {
+				skipped = append(skipped, map[string]any{"conv_id": d.ConvID, "reason": err.Error()})
+				continue
+			}
+		}
+		removed = append(removed, map[string]any{
+			"conv_id":   d.ConvID,
+			"bytes":     d.Bytes,
+			"age_days":  d.AgeDays,
+			"conv_live": d.ConvLive,
+		})
+		freed += d.Bytes
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"dry_run":     body.DryRun,
+		"days":        days,
+		"removed":     removed,
+		"skipped":     skipped,
+		"freed_bytes": freed,
+	})
 }

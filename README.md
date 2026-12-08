@@ -2,6 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
+**当前版本：`v0.8.15`**
+
+[![Version](https://img.shields.io/badge/version-v0.8.15-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -478,7 +481,7 @@ index 模式下的具体规则：
 | JSON-RPC 2.0 | `POST /rpc` | `agent.run` / `agent.steer` / `agent.abort` / `tools.list` / `system.ping` |
 | 插件 REST | `GET/POST /ext/<name>` | 插件导出的 `rpc_<name>` 直接当 REST 调（Bearer） |
 | WebSocket | `GET /ws` | 实时事件流 + 中途快速纠正（steer） |
-| Web UI | `GET /web/` | 浏览器界面：多会话 / 模型切换 / 对话参数 / 流式输出 |
+| Web UI | `GET /web/` | 浏览器界面：多会话 / 模型切换 / 对话参数 / 流式输出 / 粘贴图片随消息发送 / 工作空间占用与清理 |
 | 路由清单 | `GET /admin/routes` | 机器可读端点总表（含插件动态端点） |
 
 > 📖 **完整 API 文档（所有端点、请求/响应、示例）：[`docs/api.md`](docs/api.md)**
@@ -963,6 +966,29 @@ mizar/
 > 🧪 **Zig→wasm 内核的实测开销**（单次调用、内存、GC 尖刺、可调试性）见
 > [docs/zig-wasm-eval.md](docs/zig-wasm-eval.md)：wasm 的收益是**沙箱与跨平台
 > 字节码**，不是性能——性能上它是净损失，因此内核默认走纯 Go。
+
+---
+
+## 版本号从哪来
+
+**唯一真源**：`cmd/mizar/main.go` 第 57 行
+
+```go
+var version = "v0.8.15"
+```
+
+改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
+
+| 位置 | 如何获取 | 是否需要手改 |
+|---|---|---|
+| `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.15-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
+| 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
+| `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |
+
+> ⚠️ 发版三步：① 改 `main.go` 的 `version` ② 在 `docs/changelog.md` 顶部新增 `## [vX.Y.Z] — 日期` 段
+> ③ 同步本 README 顶部那两行（正文 + 徽章）。漏了第③步不影响功能，但会让人从文档看到的版本过时。
 
 ---
 

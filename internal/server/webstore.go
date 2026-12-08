@@ -194,6 +194,20 @@ func (s *webStore) list() []*conversation {
 }
 
 // get 取单个会话（返回副本，避免调用方越锁读写）。
+// exists 判断会话是否还存在（轻量：只查 id，不拷贝消息）。
+// 供工作空间统计判断「目录对应的会话是否已被删除」。
+func (s *webStore) exists(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureFreshLocked()
+	for _, c := range s.Convs {
+		if c.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *webStore) get(id string) *conversation {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -127,6 +127,13 @@ button { font-family: inherit; cursor: pointer; }
 .conv-item .del { border: none; background: transparent; color: var(--text-dim); font-size: 12px; padding: 2px 4px; border-radius: 4px; }
 .conv-item .del:hover { color: var(--danger); background: var(--bg-hover); }
 .side-foot { padding: 8px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); }
+/* 左侧栏底部版本号：小字常驻，hover 提亮提示可点 */
+.side-ver {
+  margin-top: 2px; padding: 2px 0; width: 100%; border: none; background: none;
+  color: var(--text-dim); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center; cursor: pointer; letter-spacing: .02em;
+}
+.side-ver:hover { color: var(--accent); }
 .ghost {
   padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
   background: transparent; color: var(--text); font-size: 13px;
@@ -391,6 +398,37 @@ button { font-family: inherit; cursor: pointer; }
 .quickbar .qtoggle.off .qlabel { color: var(--text-dim); font-weight: normal; }
 .qk input:focus, .qk select:focus { outline: none; border-color: var(--accent); }
 .quick-msg { font-size: 11px; color: var(--accent); margin-left: auto; }
+/* 待发送附件预览：粘贴/拖入的图片在输入框上方排成缩略图，发送时随文本一起带上 */
+.attach-preview {
+  display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; align-items: center;
+}
+.attach-preview.hidden { display: none; }
+.attach-chip {
+  position: relative; display: flex; align-items: center; gap: 6px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg-input);
+  padding: 4px 6px; max-width: 220px;
+}
+.attach-chip img {
+  width: 44px; height: 44px; object-fit: cover; border-radius: 6px; display: block;
+  background: var(--bg-code);
+}
+.attach-chip .file-ico {
+  width: 44px; height: 44px; border-radius: 6px; background: var(--bg-code);
+  display: flex; align-items: center; justify-content: center; font-size: 20px;
+}
+.attach-chip .meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.attach-chip .fname {
+  font-size: 12px; color: var(--text); max-width: 130px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.attach-chip .fsize { font-size: 11px; color: var(--text-dim); }
+.attach-chip .rm {
+  flex: none; width: 20px; height: 20px; border: none; border-radius: 50%;
+  background: var(--border); color: var(--text); font-size: 12px; line-height: 1;
+  cursor: pointer; padding: 0;
+}
+.attach-chip .rm:hover { background: var(--accent); color: #fff; }
+
 .input-row { display: flex; gap: 8px; align-items: flex-end; }
 #input {
   flex: 1; resize: vertical; min-height: 96px; max-height: 320px; padding: 10px 12px;

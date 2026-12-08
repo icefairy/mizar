@@ -13,6 +13,7 @@
   const settingsSave = $("settingsSave"), settingsMsg = $("settingsMsg"), refreshModels = $("refreshModels");
   const qkModel = $("qkModel"), qkThinking = $("qkThinking"), quickMsg = $("quickMsg");
   const brandVer = $("brandVer"), statusbar = $("statusbar"), queueMode = $("queueMode"), queueLabel = $("queueLabel");
+  const sideVer = $("sideVer");
   const autoScrollSteps = $("autoScrollSteps");
   const queueBar = $("queueBar");
   const jumpBottom = $("jumpBottom"), composerEl = $("composer"), composerToggle = $("composerToggle"),
@@ -22,6 +23,7 @@
   const pvName = $("pvName"), pvURL = $("pvURL"), pvKey = $("pvKey"), pvModel = $("pvModel");
   // 工作空间：附件按钮 + 上传面板
   const attachBtn = $("attachBtn"), fileInput = $("fileInput"), wsBtn = $("wsBtn");
+  const attachPreviewEl = $("attachPreview");
   const wsPanel = $("wsPanel"), wsClose = $("wsClose"), wsFilesEl = $("wsFiles"), wsRootEl = $("wsRoot"),
     wsUploadBtn = $("wsUploadBtn"), wsFileInput = $("wsFileInput"), wsUploadMsg = $("wsUploadMsg"),
     wsProgress = $("wsProgress"), wsProgressBar = $("wsProgressBar"), wsDropHint = $("wsDropHint");
@@ -575,14 +577,37 @@
     appView.classList.add("hidden");
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
   }
+  // applyVersion 把版本号落到顶栏标签、左侧栏底部与页面标题。
+  // 三处展示各有用途：左栏常驻（随时可看）、顶栏紧凑（桌面宽屏）、标题（多标签时区分）。
+  function applyVersion(v) {
+    if (!v) return;
+    if (brandVer) brandVer.textContent = v;
+    if (sideVer) {
+      sideVer.textContent = v;
+      sideVer.title = "开阳 Mizar " + v + "（点击复制）";
+    }
+    setBaseTitle("开阳 Mizar " + v);
+  }
+  if (sideVer) {
+    sideVer.addEventListener("click", () => {
+      const txt = (sideVer.textContent || "").trim();
+      if (!txt || txt === "v—") return;
+      // 复用全局复制通道（clipboard API 不可用时退回 execCommand）
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(
+          () => flashQuick("已复制版本号：" + txt),
+          () => flashQuick("复制失败：" + txt)
+        );
+      } else {
+        flashQuick("版本号：" + txt);
+      }
+    });
+  }
   function enterApp(j) {
     loginView.classList.add("hidden");
     appView.classList.remove("hidden");
     setModelTag(j.model);
-    if (brandVer && j.version) {
-      brandVer.textContent = j.version;
-      setBaseTitle("开阳 Mizar " + j.version);
-    }
+    applyVersion(j.version);
     input.focus();
     connectWS();
     loadQueue();          // 恢复上次未发出的排队消息（页面被回收前的）
@@ -1531,10 +1556,13 @@
     });
   }
   async function send() {
-    const text = input.value.trim();
-    if (!text) return;
+    const rawText = input.value.trim();
+    const suffix = attachSuffix();
+    // 只有附件、没有文字也允许发送（典型：贴一张图直接问"这是什么"）
+    if (!rawText && !suffix) return;
+    const text = suffix ? (rawText ? rawText + "\n\n" + suffix : suffix) : rawText;
     // /stop：立即停止当前任务（TUI 与 WebUI 通用命令，这里直接打 abort 接口）
-    if (/^\/(stop|abort|停止|取消)$/i.test(text)) {
+    if (/^\/(stop|abort|停止|取消)$/i.test(rawText)) {
       input.value = "";
       autoGrow();
       await requestStop();
@@ -1546,6 +1574,8 @@
     input.value = "";
     autoGrow();
     clearInputDraft();
+    // 附件已随本条消息发出：清空预览，避免重复附加到下一条
+    if (pendingAttach.length) { pendingAttach = []; renderAttachPreview(); }
     const convId = curConv;
     // 服务端当前正在跑的会话（可能不是本会话，也可能来自别的浏览器标签）。
     // 注意：busyConv 只是「本页发起的运行」的本地记录，不能代表服务端真实状态——
@@ -1782,7 +1812,74 @@
     if (!curConv) await createConv();
     return curConv;
   }
-  function uploadFiles(files) {
+  // 待发送附件（粘贴/拖入的图片文件）：发送时把这些路径拼进消息文本，
+  // 模型据 @file:<abs> 调用 read/image_describe 真正读取图片。
+  let pendingAttach = [];
+  // 在光标处插入文本（图文混排粘贴时保留文字部分）
+  function insertAtCursor(el, txt) {
+    const start = el.selectionStart == null ? el.value.length : el.selectionStart;
+    const end = el.selectionEnd == null ? el.value.length : el.selectionEnd;
+    el.value = el.value.slice(0, start) + txt + el.value.slice(end);
+    el.selectionStart = el.selectionEnd = start + txt.length;
+    autoGrow();
+  }
+  function attachURL(conv, name) {
+    return "/web/api/workspace/download?conversation_id=" + encodeURIComponent(conv) +
+      "&name=" + encodeURIComponent(name) + "&inline=1";
+  }
+  function isImageName(name) {
+    return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || "");
+  }
+  function renderAttachPreview() {
+    if (!attachPreviewEl) return;
+    attachPreviewEl.innerHTML = "";
+    if (!pendingAttach.length) { attachPreviewEl.classList.add("hidden"); return; }
+    attachPreviewEl.classList.remove("hidden");
+    pendingAttach.forEach((a, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "attach-chip";
+      chip.title = a.path;
+      const thumb = isImageName(a.name)
+        ? Object.assign(document.createElement("img"), { src: a.url, alt: a.name })
+        : Object.assign(document.createElement("div"), { className: "file-ico", textContent: "📄" });
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const nm = document.createElement("span");
+      nm.className = "fname"; nm.textContent = a.name;
+      const sz = document.createElement("span");
+      sz.className = "fsize"; sz.textContent = fmtSize(a.size);
+      meta.appendChild(nm); meta.appendChild(sz);
+      const rm = document.createElement("button");
+      rm.className = "rm"; rm.type = "button"; rm.textContent = "✕";
+      rm.title = "移除该附件（文件仍保留在工作空间）";
+      rm.addEventListener("click", () => {
+        pendingAttach.splice(idx, 1);
+        renderAttachPreview();
+        input.focus();
+      });
+      chip.appendChild(thumb); chip.appendChild(meta); chip.appendChild(rm);
+      attachPreviewEl.appendChild(chip);
+    });
+  }
+  function addAttachments(conv, saved) {
+    (saved || []).forEach((f) => {
+      if (!f || !f.path) return;
+      pendingAttach.push({
+        name: f.name || (f.path.split("/").pop()),
+        path: f.path,
+        size: f.size || 0,
+        url: attachURL(conv, f.name || ""),
+      });
+    });
+    renderAttachPreview();
+  }
+  // 待发送附件的消息后缀：把每个文件的绝对路径以 @file:<abs> 附在用户文本后。
+  function attachSuffix() {
+    if (!pendingAttach.length) return "";
+    return pendingAttach.map((a) => "@file:" + a.path).join("\n");
+  }
+  function uploadFiles(files, opts) {
+    const attach = !!(opts && opts.attach);
     const list = Array.from(files || []).filter((f) => f && typeof f.size === "number");
     if (!list.length) return;
     if (uploading) { flashQuick("正在上传，请稍候"); return; }
@@ -1818,9 +1915,24 @@
         }
         const names = (j.files || []).map((f) => f.name).join("、");
         if (wsUploadMsg) wsUploadMsg.textContent = "✓ 已上传 " + (j.files || []).length + " 个文件";
-        flashQuick("已上传：" + names);
-        // 与服务器落盘保持一致：历史里已插入一条普通 user 文本，模型下轮能读到。
-        if (conv === curConv && j.notice) addUserMsg(j.notice);
+        if (attach) {
+          // 粘贴/拖入：不进历史、不插入通知消息，而是挂到输入框上方，
+          // 用户继续打字后一起发送（发出去的消息带 @file:<abs>）。
+          addAttachments(conv, j.files);
+          const imgCount = (j.files || []).filter((f) => isImageName(f.name)).length;
+          if (imgCount && j.image_vision === false) {
+            // 图片已附加，但 read 不会把图片当视觉附件回传 → 模型读不到图内容。
+            flashQuick("已附加 " + (j.files || []).length + " 个文件；图片识别未开启，" +
+              "配置 image_read=true 后模型才能直接看图");
+          } else {
+            flashQuick("已附加 " + (j.files || []).length + " 个文件，发送时随消息一起带上");
+          }
+          input.focus();
+        } else {
+          flashQuick("已上传：" + names);
+          // 与服务器落盘保持一致：历史里已插入一条普通 user 文本，模型下轮能读到。
+          if (conv === curConv && j.notice) addUserMsg(j.notice);
+        }
         wsRefresh();
         api("/web/api/conversations").then((r) => { convs = r.conversations || []; renderConvList(); }).catch(() => {});
       };
@@ -1894,14 +2006,16 @@
     wsRefresh();
   }
   function closeWsPanel() { if (wsPanel) wsPanel.classList.add("hidden"); }
-  function bindDrop(el) {
+  function bindDrop(el, attach) {
     if (!el) return;
     el.addEventListener("dragover", (e) => { e.preventDefault(); el.classList.add("drag-over"); });
     el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
     el.addEventListener("drop", (e) => {
       e.preventDefault();
       el.classList.remove("drag-over");
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        uploadFiles(e.dataTransfer.files, { attach });
+      }
     });
   }
   if (attachBtn) attachBtn.addEventListener("click", () => fileInput && fileInput.click());
@@ -1913,10 +2027,17 @@
   if (wsPanel) wsPanel.addEventListener("click", (e) => { if (e.target === wsPanel) closeWsPanel(); });
   // 粘贴文件（截图/从文件管理器复制）直接上传；纯文本粘贴照常进输入框。
   input.addEventListener("paste", (e) => {
-    const files = e.clipboardData && e.clipboardData.files;
-    if (files && files.length) { e.preventDefault(); uploadFiles(files); }
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const files = cd.files;
+    if (!files || !files.length) return; // 纯文本粘贴交给浏览器默认行为
+    e.preventDefault();
+    // 图文混排粘贴（如从网页复制）：文字照常插入，文件走附加通道
+    const txt = cd.getData && cd.getData("text/plain");
+    if (txt) insertAtCursor(input, txt);
+    uploadFiles(files, { attach: true });
   });
-  bindDrop(composerEl);
+  bindDrop(composerEl, true);
   bindDrop(wsPanel ? wsPanel.querySelector(".ws-card") : null);
 
   sendBtn.addEventListener("click", send);
@@ -2017,10 +2138,94 @@
         ? "当前生效：" + j.root + "（默认）"
         : "当前生效：" + j.root;
     }).catch(() => {});
+    resetCleanState();
+    loadWsUsage();
     settingsModal.classList.remove("hidden");
   }
   const wsRootDefaultBtn = $("wsRootDefault");
   if (wsRootDefaultBtn) wsRootDefaultBtn.addEventListener("click", () => { setWorkspaceRoot.value = ""; });
+
+  // ---------- 工作空间占用统计与清理 ----------
+  // 「扫描」走 dry_run 只列清单；「确认清理」才真删（不可恢复），两步走避免误操作。
+  const wsUsageLine = $("wsUsageLine"), wsCleanDays = $("wsCleanDays"),
+    wsCleanScanBtn = $("wsCleanScan"), wsCleanDoBtn = $("wsCleanDo"), wsCleanHint = $("wsCleanHint");
+  let wsCleanCandidates = [];   // 最近一次扫描出的可清理目录
+  let wsCleanDaysUsed = 0;
+
+  function fmtBytes(n) {
+    if (!n) return "0 B";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  }
+  function loadWsUsage() {
+    if (!wsUsageLine) return;
+    api("/web/api/workspace/usage").then((j) => {
+      if (!j || !j.ok) { wsUsageLine.textContent = "统计失败"; return; }
+      const live = (j.dirs || []).filter((d) => d.conv_live).length;
+      const orphan = (j.dirs || []).length - live;
+      let s = "共 " + fmtBytes(j.total_bytes) + " / " + (j.dir_count || 0) + " 个会话目录（" +
+        (j.file_count || 0) + " 个文件）";
+      if (orphan > 0) s += "，其中 " + orphan + " 个目录的会话已删除";
+      wsUsageLine.textContent = s;
+    }).catch(() => { wsUsageLine.textContent = "统计失败"; });
+  }
+  function resetCleanState() {
+    wsCleanCandidates = [];
+    wsCleanDaysUsed = 0;
+    if (wsCleanDoBtn) wsCleanDoBtn.disabled = true;
+  }
+  if (wsCleanDays) wsCleanDays.addEventListener("input", resetCleanState);
+  if (wsCleanScanBtn) wsCleanScanBtn.addEventListener("click", async () => {
+    const days = Math.max(1, parseInt(wsCleanDays.value, 10) || 30);
+    wsCleanHint.textContent = "扫描中…";
+    resetCleanState();
+    try {
+      const j = await api("/web/api/workspace/cleanup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days, dry_run: true }),
+      });
+      const rm = (j && j.removed) || [];
+      const skipped = (j && j.skipped) || [];
+      wsCleanCandidates = rm;
+      wsCleanDaysUsed = days;
+      if (!rm.length) {
+        wsCleanHint.textContent = "没有「最后活跃早于 " + days + " 天」的目录，无需清理。" +
+          (skipped.length ? "（跳过 " + skipped.length + " 个：" + skipped.map((x) => x.reason).join("/") + "）" : "");
+        return;
+      }
+      const lines = rm.slice(0, 20).map((d) =>
+        (d.conv_live ? "" : "[会话已删] ") + d.conv_id.slice(0, 12) + "… " + fmtBytes(d.bytes) + " / " + d.age_days + " 天前");
+      if (rm.length > 20) lines.push("…另有 " + (rm.length - 20) + " 个");
+      wsCleanHint.textContent = "将删除 " + rm.length + " 个目录，合计 " + fmtBytes(j.freed_bytes) + "：\n" +
+        lines.join("\n") + "\n⚠ 不可恢复。确认无误请点「确认清理」。";
+      wsCleanDoBtn.disabled = false;
+    } catch (e) {
+      wsCleanHint.textContent = "扫描失败：" + e.message;
+    }
+  });
+  if (wsCleanDoBtn) wsCleanDoBtn.addEventListener("click", async () => {
+    if (!wsCleanCandidates.length) return;
+    const n = wsCleanCandidates.length;
+    const total = wsCleanCandidates.reduce((a, d) => a + (d.bytes || 0), 0);
+    if (!confirm("确定删除 " + n + " 个目录（" + fmtBytes(total) + "）？\n其中的上传文件与图片会一并删除，不可恢复。")) return;
+    wsCleanHint.textContent = "清理中…";
+    try {
+      const j = await api("/web/api/workspace/cleanup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days: wsCleanDaysUsed, dry_run: false }),
+      });
+      const ok = (j && j.removed) || [];
+      const skipped = (j && j.skipped) || [];
+      wsCleanHint.textContent = "✓ 已清理 " + ok.length + " 个目录，释放 " + fmtBytes((j && j.freed_bytes) || 0) +
+        (skipped.length ? "；跳过 " + skipped.length + " 个（" + skipped.map((x) => x.reason).join("/") + "）" : "");
+      resetCleanState();
+      loadWsUsage();
+    } catch (e) {
+      wsCleanHint.textContent = "清理失败：" + e.message;
+    }
+  });
   settingsBtn.addEventListener("click", openSettings);
   settingsClose.addEventListener("click", () => settingsModal.classList.add("hidden"));
   settingsModal.addEventListener("click", (e) => { if (e.target === settingsModal) settingsModal.classList.add("hidden"); });
@@ -2170,7 +2375,7 @@
     .then((r) => (r.ok ? r.json() : null))
     .then((j) => {
       if (!j || !j.version) return;
-      setBaseTitle("开阳 Mizar " + j.version);
+      applyVersion(j.version);
       const sub = document.querySelector(".login-card .sub");
       if (sub) sub.textContent = "Agent Web UI · " + j.version;
     })
