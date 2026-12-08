@@ -44,11 +44,18 @@ type reviewSignalsTracker struct {
 }
 
 // newReviewSignalsTracker 创建追踪器。阈值沿用 BackgroundReview 的轮次配置。
+// 技能侧按「工具调用迭代」计数（一个工具密集的会话很快就能攒到阈值），过早复盘会
+// 反复发起大且 0 命中缓存的后台请求，因此把技能复盘间隔放大到轮次阈值的 3 倍（下限 8）；
+// 记忆侧沿用轮次阈值。
 func newReviewSignalsTracker(interval int) *reviewSignalsTracker {
 	if interval <= 0 {
-		interval = 3
+		interval = 5
 	}
-	return &reviewSignalsTracker{skillInterval: interval, memoryInterval: interval}
+	skill := interval * 3
+	if skill < 8 {
+		skill = 8
+	}
+	return &reviewSignalsTracker{skillInterval: skill, memoryInterval: interval}
 }
 
 // OnUserTurn 每轮用户消息开始时调用：用户轮数 +1，并算出 memory 是否到期。

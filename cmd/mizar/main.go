@@ -1131,7 +1131,7 @@ func main() {
 	}
 	a.BgReview = agent.NewBackgroundReview(agent.BackgroundReviewConfig{
 		Enabled:                &bgReviewEnabled,
-		MinTurnsBetweenReviews: 3,
+		MinTurnsBetweenReviews: 5,
 		AuxLLM:                 auxLLM,
 		SkillsDir:              skillsDir,
 		// 项目技能沉淀：把当前工作目录带进去，review 会产出/续写

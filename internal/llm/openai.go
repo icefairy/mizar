@@ -1124,8 +1124,14 @@ func (o *OpenAI) streamCoreCtx(ctx context.Context, req *chatReq, wrapReply bool
 	// 日志：流结束状态（chunks/finish_reason）——排查「流突然结束/被截断」的关健证据。
 	// 正常应为 chunks>0 且 finish_reason=stop/tool_calls；若 chunks 少且无 finish_reason，
 	// 说明上游/网络提前断开（典型症状：任务看起来“自己停了”）。
-	diag.Logf("llm", "流结束: chunks=%d finish=%q content=%d thinking=%d toolCalls=%d",
-		chunks, lastFinishReason, content.Len(), thinking.Len(), len(toolOrder))
+	if o.lastUsage != nil {
+		diag.Logf("llm", "流结束: chunks=%d finish=%q content=%d thinking=%d toolCalls=%d prompt=%d cached=%d out=%d",
+			chunks, lastFinishReason, content.Len(), thinking.Len(), len(toolOrder),
+			o.lastUsage.PromptTokens, o.lastUsage.CachedTokens, o.lastUsage.CompletionTokens)
+	} else {
+		diag.Logf("llm", "流结束: chunks=%d finish=%q content=%d thinking=%d toolCalls=%d",
+			chunks, lastFinishReason, content.Len(), thinking.Len(), len(toolOrder))
+	}
 
 	// 原生工具调用优先：合并后的分片转成 agent 循环可解析的 JSON 控制文本（附带说明文字作为 reason）
 	if len(toolOrder) > 0 {
@@ -1285,6 +1291,29 @@ func mergeSystemChatMsgs(msgs []chatMsg) []chatMsg {
 // 不适合 agent 主循环：主循环需要 reply/tool 控制协议。不过 loop.go 的接口分派会优先
 // 命中 ChatWithToolsCtx / ChatWithToolsStreamCtx 等更具体的接口，实际不会走到这里
 // （真走到了，循环会因为拿不到控制 JSON 而注入“解析失败”提示——排查时看这里）。
+// msgsChars 统计消息内容总字符数（估算 token 用：中文约 2 字符/token）。
+func msgsChars(ms []agent.Message) int {
+	n := 0
+	for _, m := range ms {
+		n += len(m.Content)
+	}
+	return n
+}
+
+// sysHead 取第一条 system 消息的前 40 个 rune，用于日志里区分请求来源。
+func sysHead(ms []agent.Message) string {
+	for _, m := range ms {
+		if m.Role == agent.RoleSystem {
+			r := []rune(m.Content)
+			if len(r) > 40 {
+				r = r[:40]
+			}
+			return string(r)
+		}
+	}
+	return ""
+}
+
 func (c *OpenAI) Chat(messages []agent.Message) (string, error) {
 	req := chatReq{Model: c.Model}
 	req.Messages = encodeMessages(messages)
@@ -1324,6 +1353,15 @@ func (c *OpenAI) Chat(messages []agent.Message) (string, error) {
 		return "", fmt.Errorf("llm: no choices")
 	}
 	c.lastUsage = out.Usage
+	// 可观测性：记录旁路（非主循环）请求的规模与用量。这类请求（judge / review / 会话标题）
+	// 内容每次不同、前缀缓存几乎 0 命中，是「小 prompt 反而比大请求更贵」的主要来源。
+	// syshead 用于区分来源：'You are a strict judge'(judge) / 'You are a background'(review)
+	// / '你是会话标题生成器'(title) / '你是开阳'(插件 llm_chat 或子代理)。
+	if out.Usage != nil {
+		diag.Logf("llm", "旁路请求: msgs=%d chars=%d syshead=%q prompt=%d cached=%d out=%d",
+			len(messages), msgsChars(messages), sysHead(messages),
+			out.Usage.PromptTokens, out.Usage.CachedTokens, out.Usage.CompletionTokens)
+	}
 	return out.Choices[0].Message.Content, nil
 }
 

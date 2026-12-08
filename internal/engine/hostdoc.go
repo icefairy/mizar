@@ -369,6 +369,17 @@ func HostDocGet(name string) (string, error) {
 	return d.Full, nil
 }
 
+// HostDocNameList 返回宿主函数名清单（逗号分隔，一行）。
+// 用于 system prompt：只列名字（体积极小、缓存友好），完整参数/示例让模型按需
+// 用 doc_get(函数名) 查——避免把全部 brief（含签名+描述）塞进每个请求的 system。
+func HostDocNameList() string {
+	names := make([]string, 0, len(hostDocs))
+	for _, d := range hostDocs {
+		names = append(names, d.Name)
+	}
+	return strings.Join(names, ", ") + "\n"
+}
+
 // HostDocBriefs 返回精简清单（name + brief，自动生成插件开发提示词用）。
 func HostDocBriefs() string {
 	var sb strings.Builder

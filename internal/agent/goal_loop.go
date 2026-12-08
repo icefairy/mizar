@@ -360,7 +360,7 @@ func BuildDefaultJudgeFn(auxLLM AuxiliaryLLM) func(string, string, *GoalContract
 	return func(goalText, lastResponse string, contract *GoalContract, subgoals []string) (*GoalJudgeResult, error) {
 		messages := []Message{
 			{Role: RoleSystem, Content: BuildJudgeSystemPrompt()},
-			{Role: RoleUser, Content: BuildJudgeUserPrompt(goalText, lastResponse, contract, subgoals)},
+			{Role: RoleUser, Content: BuildJudgeUserPrompt(goalText, truncateRunes(lastResponse, 1500), contract, subgoals)},
 		}
 		reply, err := auxLLM.Chat(messages)
 		if err != nil {

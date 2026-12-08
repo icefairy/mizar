@@ -48,7 +48,7 @@ func TestShouldAutoTitle(t *testing.T) {
 		{"4条首次生成", &conversation{Messages: msgs(4)}, true},
 		{"手动标题不覆盖", &conversation{Messages: msgs(10), TitleManual: true}, false},
 		{"已生成且新增<2跳过", &conversation{Messages: msgs(5), TitleGenAt: 4}, false},
-		{"已生成且新增>=2重新生成", &conversation{Messages: msgs(6), TitleGenAt: 4}, true},
+		{"已生成过不再重生成", &conversation{Messages: msgs(6), TitleGenAt: 4}, false},
 	}
 	for _, c := range cases {
 		if got := shouldAutoTitle(c.c); got != c.want {

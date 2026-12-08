@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ============================================================================
@@ -54,7 +55,7 @@ type BackgroundReviewConfig struct {
 // DefaultBackgroundReviewConfig 返回默认配置。
 func DefaultBackgroundReviewConfig() BackgroundReviewConfig {
 	return BackgroundReviewConfig{
-		MinTurnsBetweenReviews: 3,
+		MinTurnsBetweenReviews: 5,
 		SkillsDir:              "", // 由调用方设置
 		ProjectSkillPrefix:     "project-",
 	}
@@ -64,17 +65,24 @@ func DefaultBackgroundReviewConfig() BackgroundReviewConfig {
 // BackgroundReview
 // ============================================================================
 
+// minReviewInterval 两次后台复盘之间的最小真实时间间隔：即使轮次/迭代计数器已到期，
+// 也不在短时间内重复发起。复盘请求体量大（技能正文 + 多轮对话快照）、每次内容都不同
+// 因而前缀缓存必然 0 命中，过于频繁会显著抬高单位成本（小 prompt + 0 命中的单价反而
+// 比十几万 token 的大请求高得多）。15 分钟是「够及时沉淀、又不至于刷屏」的折中。
+const minReviewInterval = 15 * time.Minute
+
 // BackgroundReview 管理后台 review goroutine。
 type BackgroundReview struct {
 	cfg                  BackgroundReviewConfig
 	mu                   sync.Mutex
 	turnsSinceLastReview int
+	lastReviewAt         time.Time // 上次真正发起复盘的时刻（时间闸用）
 }
 
 // NewBackgroundReview 创建后台 review 控制器。
 func NewBackgroundReview(cfg BackgroundReviewConfig) *BackgroundReview {
 	if cfg.MinTurnsBetweenReviews <= 0 {
-		cfg.MinTurnsBetweenReviews = 3
+		cfg.MinTurnsBetweenReviews = 5
 	}
 	return &BackgroundReview{cfg: cfg}
 }
@@ -149,6 +157,14 @@ func (br *BackgroundReview) triggerReview(lastResponse string, msgs []Message) {
 	if br.cfg.AuxLLM == nil {
 		return
 	}
+	// 时间闸：即使轮次/迭代计数到期，15 分钟内也只复盘一次（详见 minReviewInterval）。
+	br.mu.Lock()
+	if !br.lastReviewAt.IsZero() && time.Since(br.lastReviewAt) < minReviewInterval {
+		br.mu.Unlock()
+		return
+	}
+	br.lastReviewAt = time.Now()
+	br.mu.Unlock()
 
 	// 构建 review prompt
 	reviewPrompt := br.buildReviewPrompt(lastResponse, msgs)
@@ -194,7 +210,7 @@ func (br *BackgroundReview) buildReviewPrompt(lastResponse string, msgs []Messag
 		sb.WriteString("本项目对应的技能名：**" + name + "**\n\n")
 		if body := br.readProjectSkill(name); body != "" {
 			sb.WriteString("该技能当前内容（请在其基础上**增量更新**，不要丢掉已有内容）：\n```markdown\n")
-			sb.WriteString(truncate(body, 4000))
+			sb.WriteString(truncate(body, 2000))
 			sb.WriteString("\n```\n\n")
 		} else {
 			sb.WriteString("（该技能尚不存在——如果这轮确实产生了项目相关的可复用知识，就创建它）\n")
@@ -207,16 +223,16 @@ func (br *BackgroundReview) buildReviewPrompt(lastResponse string, msgs []Messag
 	}
 
 	sb.WriteString("最近一轮 AI 回复：\n")
-	sb.WriteString(truncate(lastResponse, 2000))
+	sb.WriteString(truncate(lastResponse, 1200))
 	sb.WriteString("\n\n")
-	sb.WriteString("对话上下文（最近 5 条消息）：\n")
-	start := len(msgs) - 5
+	sb.WriteString("对话上下文（最近 3 条消息）：\n")
+	start := len(msgs) - 3
 	if start < 0 {
 		start = 0
 	}
 	for _, m := range msgs[start:] {
 		role := string(m.Role)
-		content := truncate(m.Content, 500)
+		content := truncate(m.Content, 300)
 		sb.WriteString(fmt.Sprintf("[%s] %s\n", role, content))
 	}
 	return sb.String()

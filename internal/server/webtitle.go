@@ -54,7 +54,9 @@ func shouldAutoTitle(c *conversation) bool {
 	if c.TitleManual {
 		return false
 	}
-	if c.TitleGenAt > 0 && n-c.TitleGenAt < 2 {
+	if c.TitleGenAt > 0 {
+		// 每次会话只自动生成一次标题：此前每新增 2 条消息就重调一次模型，
+		// 这类短请求前缀各不相同、缓存 0 命中，累积单价反而高于大请求。
 		return false
 	}
 	return true
@@ -69,8 +71,8 @@ func (s *Server) genTitle(convID string, c *conversation, genAt int) {
 	}
 	// 只取最近 12 条消息，控制成本
 	msgs := c.Messages
-	if len(msgs) > 12 {
-		msgs = msgs[len(msgs)-12:]
+	if len(msgs) > 6 {
+		msgs = msgs[len(msgs)-6:]
 	}
 	var sb strings.Builder
 	for _, m := range msgs {
@@ -83,7 +85,7 @@ func (s *Server) genTitle(convID string, c *conversation, genAt int) {
 			continue
 		}
 		if r := []rune(txt); len(r) > 300 {
-			txt = string(r[:300]) + "…"
+			txt = string(r[:200]) + "…"
 		}
 		sb.WriteString(role)
 		sb.WriteString(": ")

@@ -566,8 +566,8 @@ func (a *Agent) buildVolatileSection() string {
 			"注意：/reload 是用户侧斜杠命令，不要用 bash 执行它（会报 command not found）。" +
 			"支持 host_listen 宿主函数启动 HTTP 服务器。\n")
 		// 宿主函数清单：插件 TS/JS 内可直接调用这些 API（信息来自 internal/engine 权威文档）
-		sb.WriteString("\n插件中可用的宿主函数（插件代码内可直接调用，无需 import）：\n")
-		sb.WriteString(engine.HostDocBriefs())
+		sb.WriteString("\n插件中可用的宿主函数（插件代码内可直接调用，无需 import；写插件前用 doc_get(函数名) 查完整参数/示例/坑，避免猜参数）：\n")
+		sb.WriteString(engine.HostDocNameList())
 		// 最小可运行示例：让模型照着写而不用去逆向源码/二进制
 		sb.WriteString("\n最小插件示例（存入插件目录后调用 reload_plugins 或自动重载后生效）：\n")
 		sb.WriteString(
