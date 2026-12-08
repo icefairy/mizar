@@ -120,12 +120,15 @@ func TestRunInjectsTimeContext(t *testing.T) {
 	if !hasTimeCtx {
 		t.Fatalf("缺少当前时间注入: %+v", got)
 	}
-	if !hasGapNotice {
-		t.Fatalf("缺少时间间隔提示: %+v", got)
+	// 【时间提示】已移除（2026-12-08）：上游璇玑网关自带时间感知注入（InjectTimeLine），
+	// 客户端再插一条既冗余、又会随"距上次多久"变化改写历史前缀、作废整段缓存。
+	if hasGapNotice {
+		t.Fatalf("不应再有客户端【时间提示】注入(交给网关): %+v", got)
 	}
 	// 时间戳必须只出现在最后一条（本轮 user 消息尾部）——放进 system 或历史之前
 	// 会把它之后所有 token 的前缀缓存作废，等于每轮全量重算。
-	if len(got) < 5 {
+	// 移除时间提示后：system + 2 历史 + turnMsg = 4 条（原来含时间提示是 5 条）。
+	if len(got) < 4 {
 		t.Fatalf("消息数异常: %d", len(got))
 	}
 	for i, m := range got[:len(got)-1] {
@@ -138,10 +141,6 @@ func TestRunInjectsTimeContext(t *testing.T) {
 	}
 	if got[len(got)-1].Role != RoleUser {
 		t.Fatalf("带时间的消息角色 = %s，应为 user", got[len(got)-1].Role)
-	}
-	// 间隔提示仍在历史之前（system 之后紧邻）
-	if !strings.Contains(got[1].Content, "【时间提示】") {
-		t.Fatalf("时间提示位置不对: idx1=%q", got[1].Content)
 	}
 }
 

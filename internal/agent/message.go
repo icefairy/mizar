@@ -21,6 +21,7 @@ const (
 	KindToolResult = "tool_result" // 工具执行结果（role=user）
 	KindSummary    = "summary"     // 压缩生成的会话摘要（role=user）
 	KindMemory     = "memory"      // 结构化记忆快照（role=user，追加在历史之后）
+	KindSkill      = "skill"       // 按本轮任务注入的相关技能（role=user，追加在历史之后）
 )
 
 // Message 一条对话消息。
@@ -158,7 +159,7 @@ type ToolCallRef struct {
 //   - 只有 user/assistant 的普通消息可切
 func (m Message) IsCutPoint() bool {
 	switch m.Kind {
-	case KindToolResult, KindSummary, KindMemory:
+	case KindToolResult, KindSummary, KindMemory, KindSkill:
 		return false
 	}
 	return m.Role == RoleUser || m.Role == RoleAssistant

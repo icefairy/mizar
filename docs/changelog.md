@@ -5,6 +5,29 @@
 > 内置浏览器驱动 `browser_use`、Windows 桌面自动化 `pc_use`、TUI 拖选复制走 tcell 剪贴板、
 > Web 静态资源 ETag、思考参数按 ThinkingStyle 分离等。
 
+## [未发布] — 2026-12-08 缓存命中优化：技能注入/压缩请求/时间提示三处前缀断崖修复
+
+### ⚡ 缓存优化
+
+- **背景**：211 网关报表（12-08 deepseek-flash 单模型）显示 DS Harness 98.90% vs Mizar 95.88%，
+  与历史基准（99.0% vs 96.1%）一致，是结构性差距。定位到 mizar 有三处"动态内容写进前缀"
+  导致 KV 缓存断崖，逐点修复对齐 DS Harness 的「变更只追加到历史尾部」纪律：
+- **P0（真 bug）按任务注入的技能破坏 system 前缀**：`SkillRelevant(task)` 原先以 `RoleSystem`
+  注入在历史之前，出口 `MergeSystemMessages` 把它并进第一条 system——任务文本每轮都变，
+  system 整条字节级改写，其后全部历史缓存作废（代码注释声称"不破坏缓存"，实现恰好相反）。
+  改为 `KindSkill` 的 user 消息追加在「历史之后、turnMsg 之前」，内容随任务变但只有它自己
+  一条失效；`KindSkill` 加入非压缩切点黑名单。
+- **P1 压缩请求 0 命中**：摘要请求原先是「固定短 system + 一整条序列化对话文本」，与正常
+  请求的 messages 结构完全不同 → 前缀 0 命中、每次压缩全量重算。改为走与正常请求相同的
+  编码路径（system 原样 + 历史原序），末尾追加一条压缩指令 user 消息携带序列化正文与
+  文件追踪——system + 历史前缀逐字节复用上一轮缓存，只有末尾一条是 miss。
+- **P2 移除客户端【时间提示】**：隔天回来时插入的【时间提示】内容随间隔变化，放在历史
+  之前会改写其后整段前缀。上游璇玑网关自带时间感知（`InjectTimeLine` → 最后一条 user），
+  客户端这条冗余且有害，直接移除（本轮实时时间 clock 仍挂 turnMsg 尾部，缓存安全）。
+- **验证**：`go build ./...` + `TMPDIR=/tmp go test ./... -count=1` 全绿；新增
+  `skill_relevant_test.go`（技能变化前缀稳定）、`summarize_prefix_test.go`（压缩请求前缀复用），
+  两处均做反向验证（改回旧实现→测试转红）。
+
 ## [未发布] — 2026-12-07 修复：Windows 上 /market 报 `exit status 1`（插件宿主的跨平台语义）
 
 ### 🐛 修复

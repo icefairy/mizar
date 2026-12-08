@@ -1366,16 +1366,27 @@ func (o *OpenAI) AIChat(req AIChatRequest) (string, error) {
 // ============================================================================
 
 // SummarizeMessages 生成会话摘要（供 Compactor 使用）。
+//
+// 缓存命中（2026-12-08，对齐 DS Harness buildSummarizationInput）：
+// 摘要请求原先是「固定短 system + 一整条序列化对话文本」，与上一轮正常请求的
+// messages 结构完全不同 → 前缀 0 命中，每次压缩都全量重算。改为与正常请求
+// 相同的编码路径（encodeMessagesWithImages：system 原样 + 历史原序），只在末尾
+// 追加一条压缩指令 user 消息携带序列化正文与文件追踪。这样 system + 历史前缀
+// 逐字节复用上一轮缓存，只有末尾压缩指令这一条是 miss。
+//
 // 输入由 agent.BuildSummaryInput 构造：工具调用序列化成单行 + 累计文件清单
 // （对齐 pi serializeConversation + Cumulative File Tracking），而不是直接拼原始 Content。
 func (o *OpenAI) SummarizeMessages(msgs []agent.Message, maxTokens int) (string, error) {
-	sb := agent.BuildSummaryInput(msgs)
+	// 正常请求同样的编码：保留 system 与历史原序，出口合并 system、配对 tool calls。
+	// allowImages=false：摘要是纯文本任务，图片附件不需要进摘要请求。
+	encoded := encodeMessagesWithImages(msgs, false)
+	// 序列化正文（工具单行化 + 文件追踪）挂到末尾压缩指令里，保留摘要质量。
+	detail := agent.BuildSummaryInput(msgs)
+	compressInstr := "You are a conversation summarizer. Produce the structured summary exactly as instructed.\n\n" + detail
+	encoded = append(encoded, chatMsg{Role: "user", Content: compressInstr})
 	req := chatReq{
-		Model: o.Model,
-		Messages: []chatMsg{
-			{Role: "system", Content: "You are a conversation summarizer. Produce the structured summary exactly as instructed."},
-			{Role: "user", Content: sb},
-		},
+		Model:     o.Model,
+		Messages:  encoded,
 		MaxTokens: maxTokens,
 	}
 	body, _ := json.Marshal(req)

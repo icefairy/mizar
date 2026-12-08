@@ -686,18 +686,14 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	// 重算，前缀缓存命中率归零（vLLM APC / DeepSeek context cache 都按最长公共前缀算）。
 	// 所以时间只挂在「本轮 user 消息的尾部」：system 与历史逐字节不变，缓存才能命中。
 	clock := TimeContext(nowTimestamp())
-	if notice := HistoryTimeNotice(a.Initial, TimeNow()); notice != "" {
-		msgs = append(msgs, Message{Role: RoleUser, Kind: KindSummary, Content: "【时间提示】" + notice})
-	}
-	// 按任务相关性注入技能（2026-11-15）：技能库可能有很多条，系统提示只放常驻/前 N 个，
-	// 真正相关的按本��任务再补一段。放在 system 之后、历史之前——不破坏缓存前缀。
-	if a.SkillRelevant != nil {
-		if rel := strings.TrimSpace(a.SkillRelevant(task)); rel != "" {
-			msgs = append(msgs, Message{Role: RoleSystem, Content: rel})
-		}
-	}
+	// P2 缓存修复：原「【时间提示】」（隔天回来时插入，内容随间隔变化）已彻底移除。
+	// 上游璇玑网关自带时间感知（InjectTimeLine → 最后一条 user），无需客户端再注入；
+	// 它原先放在历史之前会字节级改写其后整段历史前缀 → 缓存作废。
+	// P0 缓存修复：SkillRelevant(task) 原以 RoleSystem 注入在历史之前，会被
+	// MergeSystemMessages 合并进第一条 system，任务一变就换掉整条前缀 → 缓存断崖。
+	// 改为 KindSkill 的 user 消息追加到历史之后（见下方 histEnd），只有它自己一条失效。
 	// histStart/histEnd 标出「会话历史」在 msgs 中的区间（msgs[histStart:histEnd]）。
-	// 前缀（system/时间提示/技能）不可压缩；后缀（本轮 user + 工具交换）由调用方
+	// 前缀（system/技能）不可压缩；后缀（本轮 user + 工具交换）由调用方
 	// 在 Run 返回后追加进 Initial，压缩范围必须避开它——否则压缩成果回写 Initial
 	// 后调用方又追加一遍，越压越大（详见 CompactSegment）。
 	histStart := len(msgs)
@@ -707,6 +703,15 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	// 合并发生在出口——llm.encodeMessagesWithImages 里统一收口，保证真正发出去的
 	// 请求「有且仅有一条 system 且在第一条」（严格 vLLM 的硬约束）。
 	histEnd := len(msgs)
+	// P0 缓存修复（真 bug）：按任务相关性注入的技能原以 RoleSystem 放在历史之前，
+	// 出口 MergeSystemMessages 会把它并进第一条 system——任务文本一变，system 整条
+	// 重写，其后全部历史缓存作废（注释声称"不破坏缓存"但实现恰恰相反）。
+	// 改为 KindSkill 的 user 消息追加到历史之后：内容随任务变，只有它自己一条失效。
+	if a.SkillRelevant != nil {
+		if rel := strings.TrimSpace(a.SkillRelevant(task)); rel != "" {
+			msgs = append(msgs, Message{Role: RoleUser, Kind: KindSkill, Content: rel})
+		}
+	}
 	// 结构化长期记忆（C-7，2026-12-07 P1 缓存优化）：以独立 user 消息追加在
 	// 「会话历史之后、本轮 user 之前」，而不是拼进 system。
 	//
