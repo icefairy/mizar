@@ -632,7 +632,7 @@ func TestUserAgent_AppliedToAllRequestPaths(t *testing.T) {
 	}
 }
 
-// TestUserAgent_DefaultUnchanged 未设置自定义 UA 时不覆盖 Go 默认 UA。
+// TestUserAgent_DefaultUnchanged 未设置自定义 UA 时默认使用 MizarAgent（+版本号）。
 func TestUserAgent_DefaultUnchanged(t *testing.T) {
 	var gotUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -649,8 +649,45 @@ func TestUserAgent_DefaultUnchanged(t *testing.T) {
 	if _, err := o.AIChat(AIChatRequest{Messages: []AIChatMsg{{Role: "user", Content: "hi"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(gotUA, "Go-http-client/") {
-		t.Fatalf("expected Go default User-Agent, got %q", gotUA)
+	// 未注入版本号时应为 "MizarAgent"；注入版本号后为 "MizarAgent <ver>"。
+	if gotUA != "MizarAgent" {
+		t.Fatalf("expected default User-Agent %q, got %q", "MizarAgent", gotUA)
+	}
+}
+
+// TestUserAgent_VersionAppended 版本号追加到 UA 末尾：自定义 UA 与默认 UA 都要带版本。
+func TestUserAgent_VersionAppended(t *testing.T) {
+	old := agentVersion
+	SetVersion("v9.9.9")
+	defer SetVersion(old)
+
+	got := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+
+	msgs := []agent.Message{{Role: "user", Content: "hi"}}
+
+	// 默认 UA + 版本
+	o := NewOpenAI(srv.URL+"/v1", "", "m")
+	if _, err := o.Chat(msgs); err != nil {
+		t.Fatal(err)
+	}
+	if ua := <-got; ua != "MizarAgent v9.9.9" {
+		t.Errorf("default UA = %q, want %q", ua, "MizarAgent v9.9.9")
+	}
+
+	// 自定义 UA + 版本
+	o2 := NewOpenAI(srv.URL+"/v1", "", "m")
+	o2.SetUserAgent("MizarTest/9.9")
+	if _, err := o2.Chat(msgs); err != nil {
+		t.Fatal(err)
+	}
+	if ua := <-got; ua != "MizarTest/9.9 v9.9.9" {
+		t.Errorf("custom UA = %q, want %q", ua, "MizarTest/9.9 v9.9.9")
 	}
 }
 

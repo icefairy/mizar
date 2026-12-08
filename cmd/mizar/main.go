@@ -547,6 +547,8 @@ func main() {
 	host.HTTPRequest = httpDo
 	host.HTTPGet = func(url string) (string, error) { return httpDo("GET", url, "", "") }
 	host.HTTPPost = func(url, body string) (string, error) { return httpDo("POST", url, body, "") }
+	// 把版本号注入 LLM 客户端，出站 AI 请求 UA 末尾附带它供服务端分辨版本。
+	llm.SetVersion(version)
 	// 提供真实 LLM 给插件 llm_chat
 	client := llm.NewOpenAI(*baseURL, *apiKey, *model)
 	if cfg, err := config.Load(config.DefaultPath()); err == nil {
