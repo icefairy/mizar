@@ -1,3 +1,24 @@
+## [未发布] — 2026-12-08 /config 全面表驱动：所有运行配置项可查看/修改
+
+### ✨ 功能
+
+- **`/config` 改为字段注册表（表驱动）**：以前只硬编码支持 `max_steps` / `context_window` /
+  `user_agent` 三项，其余配置（`thinking_level`、`thinking_style`、`skill_evolution`、
+  `skill_stats_*`、`skill_inject_mode`、`security_redact`、`image_read`、`tool_inject_mode`、
+  `memory_enabled`、`cache_miss_notice`、`diag_log`、`permission_mode`、`user_color`/`ai_color`、
+  `retry_*`、`max_output`）只能手改 config.json 再重启。现在：
+  - `/config` 列出全部可配置项及当前值；
+  - `/config <键>` 看单项详情（类型/可选值/当前值）；
+  - `/config <键> <值>` 修改 → 改运行态（能即时生效的就即时生效）+ 持久化到 config.json。
+  新增配置项只需在 `main.go` 的 `cfgFields` 注册表追加一条（`cmd/mizar/configcmd.go` 提供
+  解析/渲染底座）。
+- **自动进化（回顾）开关一键切换**：`/config skill_evolution on|off`（别名 `evolve` / `回顾` /
+  `自学习`）即时启停后台复盘并落盘；此前只能改 config.json 重启。
+- **可选布尔支持三态**：`on`/`off` 之外，`default`/`unset`/`-`/`auto` 表示清除（回到默认）。
+- **provider 相关仍走专门命令**：`base_url`/`api_key`/`model`/`providers`/`active_provider`
+  不在 `/config` 内（用 `/provider`、`/model`、`/apikey`），避免两处真相。
+- **测试**：新增 `cmd/mizar/configcmd_test.go`（参数拆分/布尔解析/清除语义/别名查找/列表渲染）。
+
 ## [v0.8.16] — 2026-12-08 缓存命中优化：旁路请求降本 + 请求来源用量日志 + 一轮结束判定
 
 ### ⚡ 成本/缓存优化

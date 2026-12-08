@@ -2138,97 +2138,341 @@ func main() {
 			return strings.TrimSpace(reply), nil
 		},
 	})
-	// 内置 /config 命令：查看/修改运行配置
-	a.Commands.Register(agent.Command{
-		Name:        "config",
-		Description: "查看/修改运行配置（/config 查看 ｜ /config max_steps 30 ｜ /config user_agent MyApp/1.0）",
-		Run: func(args string) (string, error) {
-			args = strings.TrimSpace(args)
-			cfg, err := config.Load(config.DefaultPath())
-			if err != nil {
-				return "", fmt.Errorf("读取配置失败: %v", err)
-			}
-			if args == "" {
-				// 查看当前生效配置（内存中的 a.MaxSteps 优先，因为可能被 Run 兜底改写）
-				ms := a.MaxSteps
-				msStr := fmt.Sprintf("%d", ms)
-				if ms < 0 {
-					msStr = "-1 (无限)"
+	// 内置 /config 命令：查看/修改所有运行配置（表驱动，见 configcmd.go）。
+	// 新增配置项只需在此注册表追加一条；provider 相关（base_url/api_key/model/
+	// providers/active_provider）不在此管，仍由 /provider /model /apikey 处理。
+	cfgFields := []cfgField{
+		{
+			key: "thinking_level", alias: []string{"thinking"}, typ: "enum",
+			enum: []string{"auto", "off", "low", "medium", "high", "xhigh", "max"},
+			desc: "思考等级",
+			get:  func(cfg *config.Config) string { return client.ThinkingEnabled() },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				v, err := validEnum(raw, []string{"auto", "off", "low", "medium", "high", "xhigh", "max"})
+				if err != nil {
+					return "", err
 				}
-				// UA 以内存中的客户端为准（可能刚被 /config user_agent 改写）
-				ua := client.UserAgent()
-				if ua == "" {
-					ua = "(默认 Go-http-client)"
+				cfg.ThinkingLevel = v
+				client.SetThinkingLevel(v)
+				return "思考等级已设为 " + v, nil
+			},
+		},
+		{
+			key: "thinking_style", typ: "enum",
+			enum: []string{"effort", "both", "thinking", "none"},
+			desc: "思考参数下发方式（effort=只发标准 reasoning_effort）",
+			get:  func(cfg *config.Config) string { return orDefault(cfg.ThinkingStyle, "effort") },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				v, err := validEnum(raw, []string{"effort", "both", "thinking", "none"})
+				if err != nil {
+					return "", err
 				}
-				return fmt.Sprintf(`当前运行配置:
-  最大步数 max_steps: %s
-  上下文窗口 context_window: %d (token, 配置:%d)
-  思考等级 thinking_level: %s
-  模型 model: %s
-  供应商 base_url: %s
-  自定义UA user_agent: %s
-可修改项: max_steps ｜ context_window ｜ user_agent ｜ 例: /config max_steps 30 /config context_window 128000 /config user_agent MyApp/1.0`, msStr, *ctxWindow, cfg.ContextWindow, cfg.ThinkingStr(), client.Model, client.BaseURL, ua), nil
-			}
-			fields := strings.Fields(args)
-			if len(fields) == 2 && fields[0] == "max_steps" {
-				n, err := strconv.Atoi(fields[1])
-				if err != nil || (n < 1 && n != -1) || n > 1000 {
-					return "", fmt.Errorf("max_steps 必须是 -1(无限) 或 1-1000 的整数")
-				}
-				a.MaxSteps = n
-				cfg.MaxSteps = n
-				if err := config.Save(config.DefaultPath(), cfg); err != nil {
-					return "", fmt.Errorf("持久化失败: %v", err)
-				}
-				return fmt.Sprintf("✓ 最大步数已设置为 %d，已持久化到 %s", n, config.DefaultPath()), nil
-			}
-			if len(fields) == 2 && (fields[0] == "context_window" || fields[0] == "窗口") {
-				n, err := strconv.Atoi(fields[1])
+				cfg.ThinkingStyle = v
+				client.SetThinkingStyle(v)
+				return "思考参数方式已设为 " + v, nil
+			},
+		},
+		{
+			key: "context_window", alias: []string{"窗口"}, typ: "int",
+			desc: "上下文窗口 token（压缩触发线）",
+			get:  func(cfg *config.Config) string { return fmt.Sprintf("%d", *ctxWindow) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				n, err := parseIntStrict(raw)
 				if err != nil || n < 4096 || n > 10_000_000 {
-					return "", fmt.Errorf("context_window 必须是 4096-10000000 的整数")
+					return "", fmt.Errorf("context_window 需为 4096-10000000 的整数")
 				}
 				cfg.ContextWindow = n
 				*ctxWindow = n
 				if a.Compactor != nil {
-					// 统一走 TuneForWindow：双向自适应（大窗口放大 keep 养长缓存前缀，
-					// 小窗口缩小避免反复触发），与启动逻辑共用单一事实源。
 					a.Compactor.TuneForWindow(n)
 				}
-				if err := config.Save(config.DefaultPath(), cfg); err != nil {
-					return "", fmt.Errorf("持久化失败: %v", err)
+				return fmt.Sprintf("上下文窗口已设为 %d", n), nil
+			},
+		},
+		{
+			key: "max_output", typ: "int",
+			desc: "模型单次输出上限 token（0=未知；用于摘要预算）",
+			get:  func(cfg *config.Config) string { return fmt.Sprintf("%d", cfg.MaxOutput) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				n, err := parseIntStrict(raw)
+				if err != nil || n < 0 || n > 1_000_000 {
+					return "", fmt.Errorf("max_output 需为 0-1000000 的整数")
 				}
-				ratio := ""
+				cfg.MaxOutput = n
 				if a.Compactor != nil {
-					ratio = fmt.Sprintf("\n  压缩阈值: %d (窗口-reserve %d, keepRecent %d)",
-						a.Compactor.ContextWindow-a.Compactor.ReserveTokens,
-						a.Compactor.ReserveTokens, a.Compactor.KeepRecentTokens)
+					a.Compactor.MaxSummaryTokens = agent.EffectiveSummaryTokens(n, 0)
 				}
-				return fmt.Sprintf("✓ 上下文窗口已设置为 %d，已持久化到 %s%s", n, config.DefaultPath(), ratio), nil
-			}
-			// /config user_agent <字符串>：自定义 User-Agent（支持含空格，取键后的整段）
-			// /config user_agent -  或 reset + 空值 = 清除（恢复 Go 默认）
-			if len(fields) >= 1 && (fields[0] == "user_agent" || fields[0] == "ua") {
-				ua := strings.TrimSpace(strings.TrimPrefix(args, fields[0]))
-				if ua == "-" || ua == "reset" || ua == "default" {
+				return fmt.Sprintf("max_output 已设为 %d（摘要预算随之调整）", n), nil
+			},
+		},
+		{
+			key: "max_steps", typ: "int",
+			desc: "最大循环步数（-1=无限）",
+			get: func(cfg *config.Config) string {
+				ms := a.MaxSteps
+				if ms < 0 {
+					return "-1(无限)"
+				}
+				return fmt.Sprintf("%d", ms)
+			},
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				n, err := parseIntStrict(raw)
+				if err != nil || (n < 1 && n != -1) || n > 1000 {
+					return "", fmt.Errorf("max_steps 需为 -1(无限) 或 1-1000 的整数")
+				}
+				a.MaxSteps = n
+				cfg.MaxSteps = n
+				return fmt.Sprintf("最大步数已设为 %d", n), nil
+			},
+		},
+		{
+			key: "retry_max_retries", typ: "int",
+			desc: "LLM 失败最大重试次数（0=默认2）",
+			get:  func(cfg *config.Config) string { return fmt.Sprintf("%d", cfg.RetryMaxRetries) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				n, err := parseIntStrict(raw)
+				if err != nil || n < 0 || n > 20 {
+					return "", fmt.Errorf("retry_max_retries 需为 0-20 的整数")
+				}
+				cfg.RetryMaxRetries = n
+				if a.Tuner != nil {
+					a.Tuner.WithRetryConfig(n, cfg.RetryBaseDelayMs)
+				}
+				return fmt.Sprintf("重试次数已设为 %d", n), nil
+			},
+		},
+		{
+			key: "retry_base_delay_ms", typ: "int",
+			desc: "LLM 重试初始退避毫秒（0=默认1000）",
+			get:  func(cfg *config.Config) string { return fmt.Sprintf("%d", cfg.RetryBaseDelayMs) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				n, err := parseIntStrict(raw)
+				if err != nil || n < 0 || n > 60_000 {
+					return "", fmt.Errorf("retry_base_delay_ms 需为 0-60000 的整数")
+				}
+				cfg.RetryBaseDelayMs = n
+				if a.Tuner != nil {
+					a.Tuner.WithRetryConfig(cfg.RetryMaxRetries, n)
+				}
+				return fmt.Sprintf("重试退避已设为 %dms", n), nil
+			},
+		},
+		{
+			key: "skill_evolution", alias: []string{"evolve", "回顾", "自学习"}, typ: "optbool",
+			desc: "技能自动沉淀/后台复盘（on/off）",
+			get:  func(cfg *config.Config) string { return optBoolStr(cfg.SkillEvolution, true) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if err := setOptBool(raw, &cfg.SkillEvolution); err != nil {
+					return "", err
+				}
+				if a.BgReview != nil {
+					a.BgReview.SetEnabled(cfg.SkillEvolutionEnabled())
+				}
+				return "后台自学习（回顾）已" + onOffStr(cfg.SkillEvolutionEnabled()), nil
+			},
+		},
+		{
+			key: "skill_stats_enabled", typ: "optbool",
+			desc: "技能使用统计 + 周报（on/off）",
+			get:  func(cfg *config.Config) string { return optBoolStr(cfg.SkillStatsEnabled, true) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if err := setOptBool(raw, &cfg.SkillStatsEnabled); err != nil {
+					return "", err
+				}
+				return "技能统计周报已" + onOffStr(cfg.SkillStatsOn()), nil
+			},
+		},
+		{
+			key: "skill_stats_top_n", typ: "int",
+			desc: "周报建议禁用技能数（0=默认10）",
+			get:  func(cfg *config.Config) string { return fmt.Sprintf("%d", cfg.SkillStatsTopN) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				n, err := parseIntStrict(raw)
+				if err != nil || n < 0 || n > 1000 {
+					return "", fmt.Errorf("skill_stats_top_n 需为 0-1000 的整数")
+				}
+				cfg.SkillStatsTopN = n
+				return fmt.Sprintf("周报建议数已设为 %d", n), nil
+			},
+		},
+		{
+			key: "skill_inject_mode", typ: "enum",
+			enum: []string{"index", "full"},
+			desc: "技能注入模式（index=仅索引缓存友好 / full=全量正文）",
+			get:  func(cfg *config.Config) string { return orDefault(cfg.SkillInjectMode, "index") },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				v, err := validEnum(raw, []string{"index", "full"})
+				if err != nil {
+					return "", err
+				}
+				cfg.SkillInjectMode = v
+				a.SkillsPrompt = renderSkillsPrompt(skm, v)
+				a.ReloadTools()
+				return "技能注入模式已设为 " + v, nil
+			},
+		},
+		{
+			key: "security_redact", typ: "optbool",
+			desc: "敏感信息脱敏（on/off，默认开）",
+			get:  func(cfg *config.Config) string { return optBoolStr(cfg.SecurityRedact, true) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if err := setOptBool(raw, &cfg.SecurityRedact); err != nil {
+					return "", err
+				}
+				redact.SetEnabled(cfg.SecurityRedactOn())
+				return "敏感信息脱敏已" + onOffStr(cfg.SecurityRedactOn()), nil
+			},
+		},
+		{
+			key: "image_read", typ: "optbool",
+			desc: "图片读取（read 回传视觉附件，需多模态网关）",
+			get:  func(cfg *config.Config) string { return optBoolStr(cfg.ImageRead, false) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if err := setOptBool(raw, &cfg.ImageRead); err != nil {
+					return "", err
+				}
+				agent.SetImageVisionEnabled(cfg.ImageReadOn())
+				return "图片读取已" + onOffStr(cfg.ImageReadOn()), nil
+			},
+		},
+		{
+			key: "tool_inject_mode", typ: "enum",
+			enum: []string{"full", "index"},
+			desc: "工具注入模式（full=全量 / index=索引+按需 tool_search）",
+			get:  func(cfg *config.Config) string { return a.ToolInjectMode() },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				v, err := validEnum(raw, []string{"full", "index"})
+				if err != nil {
+					return "", err
+				}
+				cfg.ToolInjectMode = v
+				a.SetToolInjectMode(v)
+				return "工具注入模式已设为 " + v, nil
+			},
+		},
+		{
+			key: "memory_enabled", alias: []string{"memory"}, typ: "optbool",
+			desc: "结构化长期记忆自动注入（on/off）",
+			get:  func(cfg *config.Config) string { return optBoolStr(cfg.MemoryEnabled, true) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if err := setOptBool(raw, &cfg.MemoryEnabled); err != nil {
+					return "", err
+				}
+				memInject = cfg.MemoryOn()
+				if memInject {
+					refreshMemPrompt()
+				} else {
+					a.SetMemoryPrompt("")
+				}
+				return "记忆自动注入已" + onOffStr(memInject), nil
+			},
+		},
+		{
+			key: "user_agent", alias: []string{"ua"}, typ: "string",
+			desc: "自定义 User-Agent（- 清除，恢复默认）",
+			get: func(cfg *config.Config) string {
+				ua := client.UserAgent()
+				if ua == "" {
+					return "(默认)"
+				}
+				return ua
+			},
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				ua := strings.TrimSpace(raw)
+				if isUnsetToken(ua) {
 					ua = ""
 				}
 				if strings.ContainsAny(ua, "\r\n") {
 					return "", fmt.Errorf("user_agent 不能包含换行符")
 				}
 				client.SetUserAgent(ua)
-				runtimeMCPRegistry.SetUserAgent(ua)
+				if runtimeMCPRegistry != nil {
+					runtimeMCPRegistry.SetUserAgent(ua)
+				}
 				cfg.UserAgent = ua
-				if err := config.Save(config.DefaultPath(), cfg); err != nil {
-					return "", fmt.Errorf("持久化失败: %v", err)
-				}
 				if ua == "" {
-					return fmt.Sprintf("✓ 自定义 UA 已清除，恢复默认（Go-http-client），已持久化到 %s", config.DefaultPath()), nil
+					return "自定义 UA 已清除（恢复默认）", nil
 				}
-				return fmt.Sprintf("✓ 自定义 UA 已设置为 %q，已立即生效并持久化到 %s", ua, config.DefaultPath()), nil
-			}
-			return "", fmt.Errorf("用法: /config 查看 ｜ /config max_steps 30 ｜ /config context_window 128000 ｜ /config user_agent MyApp/1.0（清除用 /config user_agent -）")
+				return fmt.Sprintf("自定义 UA 已设为 %q", ua), nil
+			},
 		},
-	})
+		{
+			key: "cache_miss_notice", typ: "optbool",
+			desc: "缓存命中率显著下跌提示（on/off）",
+			get:  func(cfg *config.Config) string { return optBoolStr(cfg.CacheMissNotice, false) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if err := setOptBool(raw, &cfg.CacheMissNotice); err != nil {
+					return "", err
+				}
+				on := cfg.CacheMissNotice != nil && *cfg.CacheMissNotice
+				agent.SetCacheMissNoticeEnabled(on)
+				return "缓存下跌提示已" + onOffStr(on), nil
+			},
+		},
+		{
+			key: "diag_log", typ: "optbool",
+			desc: "诊断日志落盘（on/off，默认开）",
+			get:  func(cfg *config.Config) string { return optBoolStr(cfg.DiagLog, true) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if err := setOptBool(raw, &cfg.DiagLog); err != nil {
+					return "", err
+				}
+				on := cfg.DiagLog == nil || *cfg.DiagLog
+				diag.Init(on)
+				return "诊断日志已" + onOffStr(on), nil
+			},
+		},
+		{
+			key: "permission_mode", alias: []string{"permission"}, typ: "enum",
+			enum: []string{"auto", "default", "acceptEdits", "plan"},
+			desc: "权限门禁模式（也可用 /permission）",
+			get: func(cfg *config.Config) string {
+				if a.Permission != nil {
+					return string(a.Permission.Mode())
+				}
+				return orDefault(cfg.PermissionMode, "auto")
+			},
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				if a.Permission == nil {
+					return "", fmt.Errorf("权限门禁未启用")
+				}
+				m, ok := agent.ParsePermissionMode(raw)
+				if !ok {
+					return "", fmt.Errorf("需为 auto / default / acceptEdits / plan")
+				}
+				a.Permission.SetMode(m)
+				cfg.PermissionMode = string(m)
+				return "权限模式已设为 " + string(m), nil
+			},
+		},
+		{
+			key: "user_color", typ: "string",
+			desc: "TUI 用户消息颜色（- 清除用默认）",
+			get:  func(cfg *config.Config) string { return orDefault(cfg.UserColor, "(默认)") },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				v := strings.TrimSpace(raw)
+				if isUnsetToken(v) {
+					v = ""
+				}
+				cfg.UserColor = v
+				return "用户消息颜色已设置（重启 TUI 生效）", nil
+			},
+		},
+		{
+			key: "ai_color", typ: "string",
+			desc: "TUI AI 回复颜色（- 清除用默认）",
+			get:  func(cfg *config.Config) string { return orDefault(cfg.AiColor, "(默认)") },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				v := strings.TrimSpace(raw)
+				if isUnsetToken(v) {
+					v = ""
+				}
+				cfg.AiColor = v
+				return "AI 回复颜色已设置（重启 TUI 生效）", nil
+			},
+		},
+	}
+	a.Commands.Register(newConfigCommand(cfgFields))
 	// 内置 /permission 命令：查看/切换权限门禁（GAP-S2，内存即时生效 + config 持久化）
 	a.Commands.Register(agent.Command{
 		Name:        "permission",

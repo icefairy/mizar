@@ -170,6 +170,17 @@ func (br *BackgroundReview) Enabled() bool {
 	return true
 }
 
+// SetEnabled 运行期开关后台自学习（供 /config skill_evolution 即时生效）。
+func (br *BackgroundReview) SetEnabled(on bool) {
+	if br == nil {
+		return
+	}
+	br.mu.Lock()
+	v := on
+	br.cfg.Enabled = &v
+	br.mu.Unlock()
+}
+
 func (br *BackgroundReview) triggerReview(lastResponse string, msgs []Message) {
 	if !br.Enabled() {
 		return
