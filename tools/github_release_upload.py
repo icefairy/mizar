@@ -54,16 +54,39 @@ def check(s):
 
 def upload(s, release_id, path):
     name = path.name
-    # 先查是否已存在同名资产，避免重复上传
-    r = s.get(f"{API}/releases/{release_id}/assets", timeout=30)
-    r.raise_for_status()
-    for a in r.json():
-        if a["name"] == name:
-            print(f"  = {name} 已存在 (id={a['id']}), 跳过")
+    # 注意：GitHub 大文件上传经 socks5 代理容易「写超时」，但服务端其实已收到完整资产，
+    # 只是状态停在 starter（不出现在 Release 资产列表）。所以：
+    # 1) 先查资产列表，同名且 state=uploaded 才跳过；starter 的同名 asset 先删掉重传。
+    # 2) 超时后不急着重试，先查列表里是否有同名 starter——有就 PATCH state=uploaded 收尾。
+    # 3) 上传/补丁都带较长读超时，失败重试 3 次。
+    def list_assets():
+        rr = s.get(f"{API}/releases/{release_id}/assets", timeout=30)
+        rr.raise_for_status()
+        return rr.json()
+
+    def finalize(aid):
+        rr = s.patch(
+            f"{API}/releases/assets/{aid}",
+            json={"state": "uploaded"},
+            timeout=30,
+        )
+        if rr.ok:
+            print(f"  + {name} 上传成功 (id={aid}, {path.stat().st_size} bytes)", flush=True)
+            return True
+        print(f"  ! {name} finalize 失败: {rr.status_code} {rr.text[:200]}", flush=True)
+        return False
+
+    for a in list_assets():
+        if a["name"] != name:
+            continue
+        if a.get("state") == "uploaded":
+            print(f"  = {name} 已存在 (id={a['id']}), 跳过", flush=True)
             return
-    headers = {"Content-Type": "application/octet-stream"}
-    # 流式上传 + 重试：大文件直接 data=f 会把整块缓冲，代理链路上容易写超时。
-    # 用 (30, 120) 读/写超时，失败重试 3 次；每次重试前重开文件句柄。
+        # starter：可能是上次超时留下的完整但未 finalize 的资产
+        if finalize(a["id"]):
+            return
+        s.delete(f"{API}/releases/assets/{a['id']}", timeout=30)
+
     last = None
     for attempt in range(3):
         try:
@@ -71,20 +94,29 @@ def upload(s, release_id, path):
                 r = s.post(
                     f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets",
                     params={"name": name},
-                    headers=headers,
+                    headers={"Content-Type": "application/octet-stream"},
                     data=f,
-                    timeout=(30, 120),
+                    timeout=(30, 180),
                 )
             if r.ok:
-                print(f"  + {name} 上传成功 ({path.stat().st_size} bytes)", flush=True)
-                return
-            print(f"  ! {name} 上传失败: {r.status_code} {r.text[:200]}", flush=True)
-            if r.status_code < 500:
-                sys.exit(1)
-            last = f"HTTP {r.status_code}"
+                state = r.json().get("state")
+                if state == "uploaded":
+                    print(f"  + {name} 上传成功 ({path.stat().st_size} bytes)", flush=True)
+                    return
+                if finalize(r.json()["id"]):
+                    return
+            else:
+                print(f"  ! {name} 上传失败: {r.status_code} {r.text[:200]}", flush=True)
+                if r.status_code < 500:
+                    sys.exit(1)
+                last = f"HTTP {r.status_code}"
         except Exception as e:  # 网络抖动 / 代理写超时
             last = repr(e)
-            print(f"  ~ {name} 第 {attempt+1} 次失败: {last}", flush=True)
+            print(f"  ~ {name} 第 {attempt+1} 次异常: {last}", flush=True)
+        # 关键：写超时往往只是响应没回来，检查是否已生成 starter 资产
+        for a in list_assets():
+            if a["name"] == name and finalize(a["id"]):
+                return
         if attempt < 2:
             import time
             time.sleep(3)
