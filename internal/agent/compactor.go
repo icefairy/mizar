@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -225,9 +227,55 @@ func (c *Compactor) FindCutPointAt(msgs []Message, keepTokens int) int {
 	return -1
 }
 
+// 上游 400 错误里常见的上下文上限格式：
+//   - "prompt is too long: 100001 tokens > 100000 maximum"
+//   - "maximum context length is 128000 tokens"
+//   - "this model's maximum context length is 8192 tokens"
+var reContextLimit = []*regexp.Regexp{
+	regexp.MustCompile(`>\s*(\d+)\s+maximum`),
+	regexp.MustCompile(`(?:maximum context length is|max context (?:length|window)(?: is| of)?)\s*(\d+)`),
+}
+
+// parseContextLimit 从错误文本解析上游真实上下文上限（token）。解析不到返回 0。
+// 这是摘要截断与「用户虚高的 context_window 配置」解耦的关键：上游报多少就用多少。
+func parseContextLimit(err error) int {
+	if err == nil {
+		return 0
+	}
+	s := err.Error()
+	for _, re := range reContextLimit {
+		if m := re.FindStringSubmatch(s); len(m) >= 2 {
+			if n, e := strconv.Atoi(m[1]); e == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// summarizeSafeBudget 摘要输入的安全预算：优先用上游错误里解析出的真实上限（留 20% 余量），
+// 解析不到才退回按 ContextWindow 的比例。返回 0 表示无法用该上限（让调用方走原阶梯）。
+func (c *Compactor) summarizeSafeBudget(upstreamLimit, fracNum, fracDen int) int {
+	if upstreamLimit > 0 {
+		b := upstreamLimit * 4 / 5 // 80% 留余量：摘要请求还含 system + 指令开销
+		if b < 500 {
+			b = 500
+		}
+		return b
+	}
+	if c == nil || c.ContextWindow <= 0 {
+		return 0
+	}
+	b := c.ContextWindow * fracNum / fracDen
+	if b < 500 {
+		b = 500
+	}
+	return b
+}
+
 // SummarizeSafe 生成摘要，并保证摘要请求本身不超过模型窗口（否则摘要调用也会 400）。
-// 策略：先试全量；失败则按输入 token 逐级截断（保留更早的历史，丢弃尾部 tool 噪音）
-// 重试，直至成功或耗尽。
+// 策略：先试全量；失败则解析上游真实上限并据此截断重试（与虚高的本地配置解耦），
+// 解析不到上限再按输入 token 逐级截断（25% → 10% → 4% 窗口）重试，直至成功或耗尽。
 func (c *Compactor) SummarizeSafe(msgs []Message) (string, error) {
 	if c == nil || c.Summarize == nil {
 		return "", fmt.Errorf("compactor not configured")
@@ -235,6 +283,16 @@ func (c *Compactor) SummarizeSafe(msgs []Message) (string, error) {
 	summary, err := c.Summarize(msgs)
 	if err == nil {
 		return summary, nil
+	}
+	// 关键：上游 400 里带真实上限（如 "100000 maximum"）时，直接用它截断——
+	// 用户把 context_window 配成 1M 时，按 1M 的 25%/10% 截仍然爆 100k 上游。
+	if limit := parseContextLimit(err); limit > 0 {
+		budget := c.summarizeSafeBudget(limit, 1, 1)
+		if trimmed := TrimMessagesToBudget(msgs, budget); len(trimmed) > 0 {
+			if s, e2 := c.Summarize(trimmed); e2 == nil {
+				return s, nil
+			}
+		}
 	}
 	// 逐级缩减输入（25% → 10% → 4% 窗口）重试
 	for _, frac := range []float64{0.25, 0.10, 0.04} {
@@ -335,7 +393,7 @@ func (c *Compactor) Compact(msgs []Message) ([]Message, error) {
 	}
 	toSummarize := msgs[:cut]
 	keep := msgs[cut:]
-	summary, err := c.Summarize(toSummarize)
+	summary, err := c.SummarizeSafe(toSummarize)
 	if err != nil {
 		return msgs, fmt.Errorf("summarize: %w", err)
 	}
@@ -350,7 +408,7 @@ func (c *Compactor) Compact(msgs []Message) ([]Message, error) {
 	if isSplitUserSpan(msgs, cut) {
 		prefix := splitSpanPrefix(msgs, cut)
 		if len(prefix) > 0 {
-			prefixSummary, perr := c.Summarize(prefix)
+			prefixSummary, perr := c.SummarizeSafe(prefix)
 			if perr == nil && strings.TrimSpace(prefixSummary) != "" {
 				summary = summary + "\n\n## 当前用户消息的前半段（已完成部分）\n" + strings.TrimSpace(prefixSummary)
 			}
@@ -408,7 +466,10 @@ func (c *Compactor) CompactSegment(msgs []Message, from, to int) (SegmentResult,
 	toSummarize := msgs[from:cut]
 	keep := msgs[cut:to]
 
-	summary, err := c.Summarize(toSummarize)
+	// 自动压缩用 SummarizeSafe：摘要请求本身可能超限（上游真实上限可能远低于
+	// 用户配置的 context_window），失败时从 400 错误解析真实上限并截断重试。
+	// 修复前这里直接 c.Summarize 全量发送 → 摘要请求 400 → compact_fail。
+	summary, err := c.SummarizeSafe(toSummarize)
 	if err != nil {
 		return res, fmt.Errorf("summarize: %w", err)
 	}
@@ -420,7 +481,7 @@ func (c *Compactor) CompactSegment(msgs []Message, from, to int) (SegmentResult,
 	// split user span：切点落在某个 user span 内部时，补一份前缀摘要。
 	if isSplitUserSpan(msgs, cut) {
 		if prefix := splitSpanPrefix(msgs, cut); len(prefix) > 0 {
-			if ps, perr := c.Summarize(prefix); perr == nil && strings.TrimSpace(ps) != "" {
+			if ps, perr := c.SummarizeSafe(prefix); perr == nil && strings.TrimSpace(ps) != "" {
 				summary = summary + "\n\n## 当前用户消息的前半段（已完成部分）\n" + strings.TrimSpace(ps)
 			}
 		}
