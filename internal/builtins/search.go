@@ -14,7 +14,7 @@ import (
 
 // toolGrep 内容搜索（对齐 pi 的 grep：pattern + path + glob + ignoreCase + literal + context）。
 func toolGrep() plugins.Tool {
-	const desc = "Search file contents. Args: {pattern: string(regex), path?: string(default cwd), glob?: string, ignoreCase?: bool, literal?: bool, context?: number(lines)}. Returns matches with line numbers."
+	const desc = "Search file contents. Args: {pattern: string(regex), path?: string(default cwd), glob?: string, ignoreCase?: bool, literal?: bool, context?: number(lines)}. Relative path resolves against cwd; absolute path searches ANY directory on disk (no workspace boundary). Returns matches with line numbers."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Pattern    string `json:"pattern"`
@@ -105,7 +105,7 @@ func toolGrep() plugins.Tool {
 
 // toolFind 文件查找（对齐 pi 的 find：pattern(glob) + path + limit）。
 func toolFind() plugins.Tool {
-	const desc = "Find files by glob pattern. Args: {pattern: string(glob like '**/*.ts'), path?: string(default cwd), limit?: number(default 1000)}."
+	const desc = "Find files by glob pattern. Args: {pattern: string(glob like '**/*.ts'), path?: string(default cwd), limit?: number(default 1000)}. Relative path resolves against cwd; absolute path searches ANY directory on disk (no workspace boundary)."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Pattern string `json:"pattern"`

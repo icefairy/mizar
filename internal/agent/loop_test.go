@@ -446,3 +446,23 @@ func TestSystemPromptForbidsAnnounceOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestSystemPromptWorkDirNotBoundary 验证「当前工作目录」被明确标注为非访问边界。
+// 用户实测：WebUI 里 read 工具读工作空间外的文件失败——代码层已放开，但 system
+// prompt 只写了个目录路径，模型误以为那是活动边界而自我设限。此测试锁定修复措辞。
+func TestSystemPromptWorkDirNotBoundary(t *testing.T) {
+	a, _, _ := newTestAgent()
+	a.WorkDir = "/some/workdir"
+	prompt := a.SystemPrompt()
+	if !strings.Contains(prompt, "## 当前工作目录") {
+		t.Fatal("system prompt 应包含当前工作目录段")
+	}
+	if !strings.Contains(prompt, "不是访问边界") {
+		t.Fatal("system prompt 必须声明当前工作目录不是访问边界，否则模型会自我设限拒绝读外部文件")
+	}
+	for _, kw := range []string{"任意绝对路径", "read/write/edit/ls/grep/find"} {
+		if !strings.Contains(prompt, kw) {
+			t.Fatalf("system prompt 应声明文件工具可访问任意路径（缺 %q）", kw)
+		}
+	}
+}

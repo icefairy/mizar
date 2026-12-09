@@ -509,9 +509,11 @@ func (a *Agent) buildContextSection() string {
 	if ctx := context.LoadContextFilesAllowing(a.WorkDir, a.ContextAllow); ctx != "" {
 		sb.WriteString(ctx)
 	}
-	// 工作目录
+	// 工作目录：仅作为相对路径的解析基准和「当前项目」的坐标提示，不是访问边界。
+	// 内置文件工具（read/write/edit/ls/grep/find）可读写磁盘上任意绝对路径，
+	// 不受此目录限制；明确写出来，避免模型误以为只能在这个目录里操作而拒绝读外部文件。
 	if a.WorkDir != "" {
-		sb.WriteString(fmt.Sprintf("\n## 当前工作目录\n%s\n", a.WorkDir))
+		sb.WriteString(fmt.Sprintf("\n## 当前工作目录\n%s\n（仅作相对路径基准与项目坐标，不是访问边界；read/write/edit/ls/grep/find 可访问磁盘上任意绝对路径，包括但不限于此目录。）\n", a.WorkDir))
 	}
 	// 命令行环境：bash 工具实际调用的 shell 随平台不同（Windows=PowerShell/cmd，
 	// Unix=bash/sh/ash/mksh）。明确告知模型，避免在 Android 上写 bash 专有语法、

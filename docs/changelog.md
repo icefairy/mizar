@@ -1,5 +1,16 @@
 ## [未发布] — 2026-12-09 WebUI 取消 workdir 强制隔离，文件工具放开 cwd 限制
 
+### 🧩 补充：消除模型侧的「工作目录=边界」误解（同日）
+
+- **问题**：代码层 `resolvePath` 已放开绝对路径，但用户在 WebUI 里仍觉得 read「读不了工作空间之外」。
+  根因在提示层——system prompt 的 `## 当前工作目录` 只写了个路径，模型把它当成活动边界自我设限，
+  遇到外部路径会犹豫或拒绝；工具描述也没说明绝对路径可用。
+- **修复**：`internal/agent/loop.go` 的工作目录段明确标注「仅作相对路径基准与项目坐标，**不是访问边界**；
+  read/write/edit/ls/grep/find 可访问磁盘上任意绝对路径」；read/write/edit/ls/grep/find/upload_file
+  六个工具描述统一补上「absolute paths access ANY file on disk (no workspace boundary)」。
+- **测试**：新增 `TestSystemPromptWorkDirNotBoundary` 锁定措辞，防止回退。
+- **实测**：生产 WebUI（v0.8.16）里 `read("/etc/hostname")`（工作目录 `/root` 之外）成功返回内容。
+
 ### 🔧 行为调整
 
 - **WebUI 不再把 WorkDir 强制锚到会话上传目录**：`internal/server/server.go` 的

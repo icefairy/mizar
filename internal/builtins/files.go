@@ -189,7 +189,7 @@ func isDocumentFile(path string) bool {
 // 支持文本文件 + 文档格式（PDF/DOCX/XLSX）。
 // 文件大小预检 >10MB 拒绝全量读，防止内存不可预估消耗。
 func toolRead() plugins.Tool {
-	const desc = "Read a text file. Args: {path: string, offset?: number(1-indexed), limit?: number(lines)}. Returns content with line numbers, truncated at 2000 lines/50KB with a continue hint. Files over 10MB are rejected. Supports PDF, DOCX, XLSX."
+	const desc = "Read a text file. Args: {path: string, offset?: number(1-indexed), limit?: number(lines)}. Relative paths resolve against the current workdir; absolute paths access ANY file on disk (no workspace boundary). Returns content with line numbers, truncated at 2000 lines/50KB with a continue hint. Files over 10MB are rejected. Supports PDF, DOCX, XLSX."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Path   string `json:"path"`
@@ -317,7 +317,7 @@ func notifyPluginChanged(cb func(path string) string, path string) string {
 // toolWrite 写文件（对齐 pi 的 write：path + content，自动建父目录）。
 // 写入插件目录内的 .ts/.js 文件时自动触发插件热重载。
 func toolWrite(onPluginFileChanged func(path string) string) plugins.Tool {
-	const desc = "Write content to a file (creates parent dirs, overwrites). Writing a .ts/.js file inside the plugin dir auto-reloads plugins. Args: {path: string, content: string}."
+	const desc = "Write content to a file (creates parent dirs, overwrites). Relative paths resolve against the current workdir; absolute paths access ANY file on disk (no workspace boundary). Writing a .ts/.js file inside the plugin dir auto-reloads plugins. Args: {path: string, content: string}."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Path    string `json:"path"`
@@ -346,7 +346,7 @@ func toolWrite(onPluginFileChanged func(path string) string) plugins.Tool {
 // toolEdit 精准替换（对齐 pi 的 edit：path + oldText + newText，可多组 edits）。
 // 编辑插件目录内的 .ts/.js 文件时自动触发插件热重载。
 func toolEdit(onPluginFileChanged func(path string) string) plugins.Tool {
-	const desc = "Edit a file with targeted replacements. Args: {path: string, oldText: string, newText: string} or {path: string, edits: [{oldText, newText}]}. oldText must be unique. Returns diff summary."
+	const desc = "Edit a file with targeted replacements. Relative paths resolve against the current workdir; absolute paths access ANY file on disk (no workspace boundary). Args: {path: string, oldText: string, newText: string} or {path: string, edits: [{oldText, newText}]}. oldText must be unique. Returns diff summary."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Path    string `json:"path"`
@@ -455,7 +455,7 @@ func toolEdit(onPluginFileChanged func(path string) string) plugins.Tool {
 
 // toolLS 列目录（对齐 pi 的 ls：path + limit）。
 func toolLS() plugins.Tool {
-	const desc = "List directory entries. Args: {path?: string, limit?: number(default 500)}. Directories suffixed with /."
+	const desc = "List directory entries. Args: {path?: string, limit?: number(default 500)}. Relative paths resolve against the current workdir; absolute paths access ANY directory on disk (no workspace boundary). Directories suffixed with /."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Path  string `json:"path"`
