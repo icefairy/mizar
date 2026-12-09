@@ -1,3 +1,17 @@
+## [v0.8.21] — 2026-12-09 自动压缩摘要请求超限自愈
+
+- **问题**：WebUI 长会话命令行持续报 `query.compact_fail ... err= summarize: llm status 400:
+  {"msg":"prompt is too long: 100001 tokens > 100000 maximum"}`。用户模型标称 deepseek-flash 1M 上下文。
+- **根因（两层）**：①自动压缩路径 `CompactSegment`/`Compact` 直接 `c.Summarize` 全量发送、零截断保护
+  （只有 `CompactForce` 走 `SummarizeSafe`）；②网关把 `deepseek-flash` 路由到 100k 上限的免费镜像，
+  `TuneForWindow` 按本地 1M 把压缩阈值放大到 ~850k，本地以为没超、上游已爆。
+- **修复**：`SummarizeSafe` 先试全量，失败时从上游 400 错误里 `parseContextLimit` 解析真实上限
+  （`> N maximum` / `maximum context length is N`），命中则按 `上限×80%` 一次截断重试；解析不到才退回
+  25%→10%→4% 窗口阶梯。`Compact`/`CompactSegment`/两处 `splitSpanPrefix` 四个入口全改走 `SummarizeSafe`，
+  与虚高的本地 `context_window` 配置解耦。未改网关路由。
+- **验证**：目标测试 3 passed；1M 本地窗口 + 100k 上游 + 真实错误体端到端压缩成功；反向验证
+  （入口退回裸 `c.Summarize`）测试 RED 且错误文本与现场一字不差；全量 1354 passed / 2 个与本改动无关的预存失败。
+
 ## [v0.8.20] — 2026-12-09 WebUI 流式渲染节流（长回复 CPU 爆表修复）
 
 - **问题**：WebUI 长回复流式输出时标签页 CPU 飙到 50%+、内存数百 MB，但网络仅几 KB/s——
