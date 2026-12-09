@@ -470,7 +470,67 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 			errJSON(w, http.StatusNotFound, "conversation not found")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"conversation": c})
+		// 历史分页：前端默认只拉最近 limit 条，向上滚动再按 offset 拉取更早批次。
+		// 不带 limit 参数时保持原行为（全量返回）——兼容旧前端与既有测试。
+		limitRaw := r.URL.Query().Get("limit")
+		if limitRaw == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"conversation": c})
+			return
+		}
+		limit, err := strconv.Atoi(limitRaw)
+		if err != nil || limit <= 0 || limit > 1000 {
+			errJSON(w, http.StatusBadRequest, "invalid limit (1..1000)")
+			return
+		}
+		offset := 0
+		if oRaw := r.URL.Query().Get("offset"); oRaw != "" {
+			offset, err = strconv.Atoi(oRaw)
+			if err != nil || offset < 0 {
+				errJSON(w, http.StatusBadRequest, "invalid offset")
+				return
+			}
+		}
+		total := len(c.Messages)
+		// before=绝对索引锚点（前端翻页用，新增消息不影响锚点）；offset=尾部偏移（兼容旧调用）。
+		// 两者都不传时取最后 limit 条（首屏）。
+		before := total
+		if bRaw := r.URL.Query().Get("before"); bRaw != "" {
+			before, err = strconv.Atoi(bRaw)
+			if err != nil || before < 0 {
+				errJSON(w, http.StatusBadRequest, "invalid before")
+				return
+			}
+			if before > total {
+				before = total
+			}
+		} else if oRaw := r.URL.Query().Get("offset"); oRaw != "" {
+			offset, err := strconv.Atoi(oRaw)
+			if err != nil || offset < 0 {
+				errJSON(w, http.StatusBadRequest, "invalid offset")
+				return
+			}
+			before = total - offset
+			if before < 0 {
+				before = 0
+			}
+		}
+		end := before
+		start := end - limit
+		if start < 0 {
+			start = 0
+		}
+		page := c.Messages[start:end]
+		writeJSON(w, http.StatusOK, map[string]any{
+			"conversation": map[string]any{
+				"id": c.ID, "title": c.Title, "mode": c.Mode,
+				"created_at": c.CreatedAt, "updated_at": c.UpdatedAt,
+				"title_gen_at": c.TitleGenAt, "title_manual": c.TitleManual,
+				"messages": page,
+			},
+			"total":       total,
+			"has_more":    start > 0,
+			"next_before": start,
+		})
 	case http.MethodPatch:
 		var body struct {
 			Title string `json:"title"`

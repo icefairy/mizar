@@ -387,6 +387,15 @@ body.lb-open { overflow: hidden; }
 .jump-bottom.hidden { display: none; }
 /* main 需要作为定位容器，悬浮按钮才能贴着内容区底部 */
 .main { position: relative; }
+/* 历史分页：log 顶部的「加载更早」提示条（也可点击加载，移动端兜底） */
+.history-hint {
+  display: block; width: 100%; padding: 6px; margin-bottom: 6px;
+  border: 1px dashed var(--border); border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.history-hint:hover:not(:disabled) { background: var(--bg-panel); color: var(--text); }
+.history-hint:disabled { cursor: default; opacity: .6; }
+.history-hint.hidden { display: none; }
 @media (max-width: 720px) {
   .jump-bottom { right: 12px; bottom: 8px; }
 }

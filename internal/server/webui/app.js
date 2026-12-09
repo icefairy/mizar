@@ -125,6 +125,12 @@
   let historySaved = "";  // 历史导航前的临时内容
   let curConv = null;  // 当前会话 id
   let convs = [];      // 会话摘要列表
+  // historyState[convID]：历史分页加载状态
+  //   before  = 已加载最老消息的绝对索引（下次请求 before=当前值）
+  //   total   = 会话总消息数
+  //   hasMore = 前面是否还有更早消息
+  //   busy    = 正在加载更早批次（防重入）
+  let historyState = Object.create(null);
   // renderedStamp：每个会话「DOM 已渲染到哪一版历史」的 updated_at 戳。
   // 回前台时用它与服务端比对，决定是否需要重载历史——不能用消息条数：
   // 服务端 count 含工具过程消息（role=assistant, kind=tool），而 DOM 只为
@@ -376,7 +382,12 @@
     scrollLog();
     return body;
   }
-  function clearLog() { log.innerHTML = ""; }
+  function clearLog() {
+    log.innerHTML = "";
+    // 历史分页：提示条挂在 log 外面，clearLog 时一并隐藏，避免切到新会话还残留
+    const hint = document.getElementById("history-hint");
+    if (hint) hint.classList.add("hidden");
+  }
 
   // ---------- 轻提示 toast ----------
   // 后台自学习等异步结果的即时反馈：底部浮一条、数秒后淡出，不打断对话、不写入历史。
@@ -401,6 +412,10 @@
   // ---------- 轮（turn）结构 ----------
   // 一轮 = 用户提问 + 工作过程（思考/工具调用，可折叠）+ 最终答复。
   // 过程默认折叠、紧凑单行；最终答复独立成气泡，便于快速定位。
+  // renderHost 是历史回放的临时宿主：向上翻页加载更早历史时，先把那批消息
+  // 渲染到临时 div，再整块 prepend 到 log，复用所有依赖 turnEl/stepsBody 的渲染函数。
+  let renderHost = null; // null = 直接渲染到 log
+  let histLoading = false; // 正在加载更早历史（防重入）
   function resetTurn() {
     turnEl = null; thinkStepEl = null; thinkStepBuf = "";
     streamBody = null; streamBuf = ""; streamStep = -1; stepsBody = null;
@@ -409,7 +424,7 @@
     resetTurn();
     turnEl = document.createElement("div");
     turnEl.className = "turn";
-    log.appendChild(turnEl);
+    (renderHost || log).appendChild(turnEl);
     return turnEl;
   }
   function turnHost() { return turnEl || log; }
@@ -913,6 +928,114 @@
     });
     applyBrowserTitle();
   }
+  // 把一批历史消息渲染成轮（turn）。prepend=true 时先渲染到临时宿主，
+  // 再把整批节点插到 log 顶部——用于向上翻页时补更早的历史。
+  function renderHistoryMessages(msgs, prepend) {
+    const savedHost = renderHost;
+    const savedTurn = { turnEl, thinkStepEl, streamBody, stepsBody, streamStep };
+    let host = null;
+    if (prepend) {
+      host = document.createElement("div");
+      renderHost = host;
+    }
+    let curTurn = null;
+    msgs.forEach((m) => {
+      if (m.role === "user") {
+        newTurn();
+        addUserMsg(m.content, m.ts, m.attachments);
+        curTurn = turnEl;
+      } else if (m.role === "assistant" && m.kind === "tool") {
+        if (!curTurn) { newTurn(); curTurn = turnEl; }
+        const sb = ensureSteps();
+        appendToolStep(sb, m);
+      } else if (m.role === "assistant") {
+        if (!curTurn) { newTurn(); curTurn = turnEl; }
+        const textEl = ensureReply(m.ts);
+        const wrap = textEl.parentElement.parentElement;
+        wrap.__raw = m.content;
+        textEl.innerHTML = md(m.content);
+      } else {
+        if (!curTurn) { newTurn(); curTurn = turnEl; }
+        const sb = ensureSteps();
+        const step = document.createElement("div");
+        step.className = "pstep";
+        step.textContent = compact(m.content, 300);
+        sb.appendChild(step);
+        scrollStepsToEnd(sb);
+        bumpProc();
+      }
+    });
+    finalizeTurn();
+    renderHost = savedHost;
+    if (prepend) {
+      // 按原顺序插到 log 顶部（firstChild 逐个 insertBefore）。
+      while (host.firstChild) log.insertBefore(host.firstChild, log.firstChild);
+    }
+    // 渲染历史会重置 turnEl 等状态；恢复成当前「正在输入」的轮（若有）。
+    turnEl = savedTurn.turnEl; thinkStepEl = savedTurn.thinkStepEl;
+    streamBody = savedTurn.streamBody; stepsBody = savedTurn.stepsBody;
+    streamStep = savedTurn.streamStep;
+  }
+
+  // 向上滚到顶时加载更早一批历史，插到顶部并保持滚动位置（不跳）。
+  async function loadOlderHistory() {
+    if (!curConv || histLoading) return;
+    const st = historyState[curConv];
+    if (!st || !st.hasMore || st.busy) return;
+    st.busy = true; histLoading = true;
+    const id = curConv;
+    try {
+      const j = await api("/web/api/conversation?id=" + encodeURIComponent(id) +
+        "&limit=50&before=" + st.before);
+      if (curConv !== id) return; // 期间切走了会话，丢弃这批结果
+      const c = j.conversation;
+      const msgs = c.messages || [];
+      if (!msgs.length) { st.hasMore = false; return; }
+      const prevHeight = log.scrollHeight;
+      const prevTop = log.scrollTop;
+      renderHistoryMessages(msgs, true);
+      // 保持用户当前阅读位置：新内容插到顶部后，scrollTop 补偿新增的高度。
+      log.scrollTop = prevTop + (log.scrollHeight - prevHeight);
+      st.before = j.next_before != null ? j.next_before : st.before;
+      st.hasMore = !!j.has_more;
+      st.total = j.total || st.total;
+      updateHistoryHint();
+    } catch (e) {
+      // 加载失败不破坏现有界面，仅在下次滚动时重试
+      console.warn("加载更早历史失败", e);
+    } finally {
+      st.busy = false; histLoading = false;
+      // 成功后 try 里那次 updateHistoryHint 仍在 busy=true 时执行（显示"加载中…"），
+      // 这里 busy 归位后必须再刷新一次，否则文案/禁用态卡在"加载中"。
+      updateHistoryHint();
+    }
+  }
+
+  // 顶部「加载更早」提示条：有更多历史时显示，点击也能加载（移动端无滚动惯性时兜底）。
+  function updateHistoryHint() {
+    let hint = document.getElementById("history-hint");
+    const st = historyState[curConv];
+    if (!st || !st.hasMore) { if (hint) hint.classList.add("hidden"); return; }
+    if (!hint) {
+      hint = document.createElement("button");
+      hint.id = "history-hint";
+      hint.type = "button";
+      hint.className = "history-hint";
+      hint.textContent = "↑ 加载更早的历史";
+      hint.addEventListener("click", loadOlderHistory);
+      log.parentNode.insertBefore(hint, log);
+    }
+    hint.classList.remove("hidden");
+    hint.disabled = st.busy;
+    hint.textContent = st.busy ? "加载中…" : "↑ 加载更早的历史";
+  }
+
+  // 滚到顶自动加载更早历史（节流由 st.busy + histLoading 兜底）。
+  log.addEventListener("scroll", () => {
+    const st = historyState[curConv];
+    if (st && st.hasMore && !st.busy && log.scrollTop <= 8) loadOlderHistory();
+  }, { passive: true });
+
   async function selectConv(id) {
     curConv = id;
     try { localStorage.setItem("mizar-last-conv", id); } catch (e) {}
@@ -927,43 +1050,21 @@
     // busyConv（本标签页发起的运行）或 runningConv（服务端正在跑且属于本会话）都算。
     abortBtn.classList.toggle("hidden", !isConvRunningHere(id));
     try {
-      const j = await api("/web/api/conversation?id=" + encodeURIComponent(id));
+      const j = await api("/web/api/conversation?id=" + encodeURIComponent(id) + "&limit=50");
       const c = j.conversation;
       // 记录本次渲染对应的历史版本（竞态：期间用户已切到别的会话则不覆盖）。
       if (curConv === id) renderedStamp[id] = c.updated_at || "";
+      // 历史分页状态：默认只拉最近 50 条，向上滚动再按需加载更早批次。
+      // before = 已加载最老消息的绝对索引（新增消息不影响锚点，比尾部 offset 稳）。
+      historyState[id] = {
+        before: j.next_before != null ? j.next_before : (j.total || (c.messages || []).length),
+        total: j.total || (c.messages || []).length,
+        hasMore: !!j.has_more,
+        busy: false,
+      };
       const msgs = c.messages || [];
-      // 回放历史：连续的用户消息各起一轮；assistant 作为最终答复；
-      // 其余（tool/sys/未知）归入当前轮的「工作过程」。
-      let curTurn = null;
-      msgs.forEach((m) => {
-        if (m.role === "user") {
-          newTurn();
-          addUserMsg(m.content, m.ts, m.attachments);
-          curTurn = turnEl;
-        } else if (m.role === "assistant" && m.kind === "tool") {
-          // 工具过程（刷新后从落盘历史恢复）：模型的说明 reason + 参数 + 结果
-          if (!curTurn) { newTurn(); curTurn = turnEl; }
-          const sb = ensureSteps();
-          appendToolStep(sb, m);
-        } else if (m.role === "assistant") {
-          if (!curTurn) { newTurn(); curTurn = turnEl; }
-          const textEl = ensureReply(m.ts);
-          const wrap = textEl.parentElement.parentElement;
-          wrap.__raw = m.content;
-          textEl.innerHTML = md(m.content);
-        } else {
-          // sys / 其他：进答复框步骤容器（累加可见）
-          if (!curTurn) { newTurn(); curTurn = turnEl; }
-          const sb = ensureSteps();
-          const step = document.createElement("div");
-          step.className = "pstep";
-          step.textContent = compact(m.content, 300);
-          sb.appendChild(step);
-          scrollStepsToEnd(sb);
-          bumpProc();
-        }
-      });
-      finalizeTurn();
+      renderHistoryMessages(msgs, false);
+      updateHistoryHint();
       scrollLogForce();   // 切会话总是从最新处开始看
       setMode(c.mode === "agent" ? "agent" : "chat");
       applyBrowserTitle();

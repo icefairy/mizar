@@ -1,3 +1,18 @@
+## [v0.8.18] — 2026-12-09 WebUI 会话历史分页懒加载（刷新只拉最近 50 条）
+
+- **问题**：会话历史较多时（实测单会话 1304 条），刷新 WebUI 会把全部历史一次性拉回并渲染，
+  首屏卡顿、加载困难。
+- **后端**：`GET /web/api/conversation` 新增分页参数 `limit`（1..1000）/ `offset`（尾部偏移）/ `before`
+  （绝对索引锚点）。不带 `limit` 时保持全量返回，旧前端与既有测试零改动；带 `limit` 时返回
+  `{conversation, total, has_more, next_before}`。`before` 是绝对索引锚点，会话运行中新增消息不影响翻页位置。
+- **前端**：`selectConv` 改为 `?limit=50` 只拉最近 50 条；滚动到顶自动加载更早批次（`loadOlderHistory`），
+  顶部提供「加载更早的历史」提示条（移动端兜底可点）；加载后补偿 `scrollTop` 保持阅读位置，
+  `historyState` 记录 `{before,total,hasMore,busy}` 防重入。复用既有渲染函数（`renderHost` 指向临时容器），
+  不重写反向归组逻辑。
+- **测试**：`TestConversationPaging` 覆盖全量/分页/翻页/before 锚点（新增消息后锚点不变）/非法参数。
+- **真浏览器验证**（bsk 连真实 Chrome，1304 条会话）：首屏仅 50 条；连续 4 次上翻每次 +50 条，
+  `turn` 递增、提示条状态正常、滚动位置稳定、无卡死。
+
 ## [v0.8.17] — 2026-12-09 WebUI 取消 workdir 强制隔离，文件工具放开 cwd 限制
 
 ### 🧩 补充：消除模型侧的「工作目录=边界」误解（同日）
