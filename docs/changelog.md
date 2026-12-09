@@ -1,3 +1,18 @@
+## [v0.8.20] — 2026-12-09 WebUI 流式渲染节流（长回复 CPU 爆表修复）
+
+- **问题**：WebUI 长回复流式输出时标签页 CPU 飙到 50%+、内存数百 MB，但网络仅几 KB/s——
+  根因是本地 JS 空转，不是网络。
+- **根因**：`handleStream` 的 reply 分支每个流式 token 都把**整段累积文本**重跑一遍 `md()`
+  （逐行正则 + `inline()` 十余个行内正则替换），再 `innerHTML=` 重建整棵 DOM 子树，外加
+  `scrollLog()` 每次读 `scrollHeight` 强制同步布局。成本随已输出长度线性增长，整轮 O(n²)。
+- **修复（前端节流，零侵入）**：加 50ms 渲染节流器（`scheduleStreamRender`/`doStreamRender`/
+  `cancelStreamRender`），delta 只累积 `streamBuf` + 标脏 + 单个尾沿定时器；`__raw` 仍逐 delta
+  即时赋值保证复制/持久化拿最新全文；完成/中止/catch/切会话四处 `cancelStreamRender()` 取消
+  挂起，由既有 `textEl.innerHTML = md(j.reply||streamBuf)` 做最终完整渲染兜底。后端/协议/数据结构零改动。
+- **量化验证**：真浏览器 400-token 长流式，正文容器 innerHTML 赋值 **401 次 → 6 次（-98.5%）**；
+  Node 微基准 64K 字/1500 token 的 md 解析 823ms → 92ms（-89%）。内容完整（首尾段俱在）、无残留 cursor、
+  无渲染错误；`internal/server` 测试 97 项全绿。
+
 ## [v0.8.19] — 2026-12-09 修复历史 tool_call 非法 args 导致续接 400
 
 - **问题**：某台 Linux 服务器 v0.8.16 续接会话时上游报 400
