@@ -1,3 +1,19 @@
+## [v0.8.19] — 2026-12-09 修复历史 tool_call 非法 args 导致续接 400
+
+- **问题**：某台 Linux 服务器 v0.8.16 续接会话时上游报 400
+  `Assistant tool call function.arguments must be valid JSON`。回传会话分析定位到一条 bash 调用的
+  `args` 末尾缺 `}`（被截断的非法 JSON），它**有配对的工具结果**因而通过配对检查，被原样透传成
+  `function.arguments` → 上游严格校验拒绝。
+- **修复（编码层自愈，不动磁盘会话文件）**：新增 `usableCall` 判定（工具名非空 + args 可用），
+  `pairedCallIDs` 与 `encodeToolCallMsg` 两处共用——非法 args 的调用不声明为 `tool_calls`，
+  其工具结果走已有的「孤儿结果降级为普通文本」逻辑，历史信息一条不丢。
+- **args 判定**：仅当 args 以 `{`/`[` 开头（声称是 JSON 容器）时才要求 `json.Valid`；
+  裸字符串参数（插件工具如 echo 收 `"abc"`）放行，避免误杀——一刀切 `json.Valid` 会回归
+  `TestToolResultFedToLLM`。空 args（无参工具）放行。
+- 三类历史 tool_call 防御（孤儿配对 / 空工具名 / 非法 args）各自独立、互不覆盖。
+- **验证**：真实 402 条回传会话编码后非法 arguments 0 个；3 个新测试 + llm 包 65 测试全绿；
+  反向验证（去掉 args 校验）新测试立刻变红；agent 包 369 通过、2 个预存 flaky 与本改动无关。
+
 ## [v0.8.18] — 2026-12-09 WebUI 会话历史分页懒加载（刷新只拉最近 50 条）
 
 - **问题**：会话历史较多时（实测单会话 1304 条），刷新 WebUI 会把全部历史一次性拉回并渲染，

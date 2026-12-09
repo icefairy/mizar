@@ -672,9 +672,11 @@ func pairedCallIDs(msgs []agent.Message) map[string]bool {
 		switch m.Kind {
 		case agent.KindToolCall:
 			for _, c := range toolCallRefs(m) {
-				// 空名调用不会被声明（见 encodeToolCallMsg），不能算作「会收到回应」，
-				// 否则它的结果会以孤立 role:"tool" 发出。
-				if c.ID != "" && strings.TrimSpace(c.Name) != "" {
+				// 不可用调用不会声明（见 encodeToolCallMsg）：空名、或 args 非法的
+				// 都不能算「会收到回应」，否则它的结果会以孤立 role:"tool" 发出。
+				// args 非法（如缺 } 的截断串）会被原样透传成 function.arguments →
+				// 上游 400「Assistant tool call function.arguments must be valid JSON」。
+				if c.ID != "" && usableCall(c) {
 					open = append(open, c.ID)
 				}
 			}
@@ -685,6 +687,38 @@ func pairedCallIDs(msgs []agent.Message) map[string]bool {
 		}
 	}
 	return paired
+}
+
+// usableCall 判定一条工具调用能否安全声明为 tool_calls：
+// 工具名非空，且 args 可用（空串 = 无参工具合法；非空必须是合法 JSON）。
+//
+// pairedCallIDs 与 encodeToolCallMsg 必须共用此判定——只改一处会造成
+// 「配对时算合法、编码时降级」错位，引出孤儿 tool_result 或孤立 tool_calls。
+//
+// args 合法的硬要求是上游协议决定的：OpenAI 兼容端点强制 function.arguments
+// 为合法 JSON 字符串，非法串（如被截断缺 } 的控制 JSON）会触发 400
+// 「Assistant tool call function.arguments must be valid JSON」（2026-12-09 实测）。
+func usableCall(c agent.ToolCallRef) bool {
+	if strings.TrimSpace(c.Name) == "" {
+		return false
+	}
+	return usableCallArgs(c.Args)
+}
+
+// usableCallArgs 判断工具参数能否安全放进 function.arguments。
+// 上游强制 function.arguments 是合法 JSON，但 mizar 的文本协议里 args 有两种形态：
+//   - JSON 对象/数组（以 { 或 [ 开头）：必须 json.Valid，否则是被截断的坏串 → 拒绝；
+//   - 裸字符串参数（插件工具如 echo 收 "abc"）：不是 JSON 对象，上游侧也按字符串
+//     传递，放行。不能一刀切 json.Valid——那会误杀所有裸字符串参数的插件调用。
+func usableCallArgs(args string) bool {
+	t := strings.TrimSpace(args)
+	if t == "" {
+		return true // 无参工具
+	}
+	if t[0] == '{' || t[0] == '[' {
+		return json.Valid([]byte(args))
+	}
+	return true // 裸字符串参数
 }
 
 // toolCallRefs 还原一条 tool_call 消息声明的调用列表：
@@ -727,9 +761,11 @@ func encodeToolCallMsg(m agent.Message, paired map[string]bool) (chatMsg, bool) 
 		if !paired[c.ID] {
 			continue // 该调用没有对应结果：不得声明
 		}
-		if strings.TrimSpace(c.Name) == "" {
-			// 空工具名：上游必然 400（workbuddy 11133 / stepfun、agnes 的
-			// "tool_calls.function.name is required"），且错误文本常被网关吞掉。
+		if !usableCall(c) {
+			// 空工具名或非法 args：上游必然 400。
+			//  · 空名 → workbuddy 11133 / "tool_calls.function.name is required"
+			//  · 非法 args → "Assistant tool call function.arguments must be valid JSON"
+			//  （2026-12-09 实测：缺 } 的截断串被原样透传触发 400）。
 			// 这种调用无法表达，不声明；其结果在 encodeMessages 里降级为普通文本。
 			continue
 		}
