@@ -4,13 +4,14 @@
 #   make build-zig 本机构建 + 内嵌本机平台的 Zig 工具链（体积 +55 MB，离线可用 /zig）
 #   make debug     本机构建（带调试信息，未 strip）
 #   make test      全量测试
-#   make release   三平台 strip 构建到 dist/（默认发布流程，纯静态），
-#                  随后自动把 dist/ 产物打成带版本号的 tgz 放 /data/store/softs/mizar，
-#                  每个平台/架构仅保留最新两个版本（清理逻辑见 release-tgz 目标）
-#   make release-windows-both  Windows 出**两份**产物：
-#                   dist/mizar-windows-amd64.exe 官方 SDK 编（Win8.1/10/11，build: win10-native）
-#                   dist/mizar-win7.exe          补丁 SDK 编（Win7 SP1/2008 R2，build: win7-compat）
-#   make release-xz 三平台构建 + xz 压缩（发布上传用，体积减少 40%+）
+#   make release   默认发布：只 build 两个最常用平台（linux/amd64 + windows/amd64），strip 纯静态
+#                  到 dist/，随后自动打成带版本号的 tgz 放 /data/store/softs/mizar，
+#                  每个平台仅保留最新两个版本（清理逻辑见 release-tgz 目标）。
+#                  arm64 / win7 99% 用不上，已拆成独立按需任务，详见下方。
+#   make release-arm64           按需单独构建 linux/arm64 + 打 tgz
+#   make release-windows-win7    按需单独构建 Win7 兼容版 + 打 tgz
+#   make release-windows-both    Windows 出两份（官方 win10-native + 补丁 win7-compat）
+#   make release-xz 默认两平台构建 + xz 压缩（发布上传用，体积减少 40%+）
 #   make upx       UPX 压缩（仅在明确要求压缩时用，平时不用）
 #   make clean     清理 dist/
 #
@@ -80,7 +81,7 @@ dynamic:
 test:
 	go test ./... -count=1
 
-# 三平台 strip 构建（发布用，全部纯静态，可跨发行版部署）
+# 默认发布：两平台（linux/amd64 + windows/amd64）strip 构建，纯静态可跨发行版部署
 #
 # Zig 归档按架构分别内嵌：linux/amd64 只嵌 x86_64-linux，linux/arm64 只嵌
 # aarch64-linux，windows/amd64 只嵌 x86_64-windows——每个二进制只带自己那份。
@@ -92,9 +93,6 @@ release:
 	@echo ">>> linux/amd64（内嵌 x86_64-linux Zig）"
 	@scripts/zigdist-select.sh x86_64-linux || true
 	GOOS=linux   GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-amd64 $(PKG)
-	@echo ">>> linux/arm64（内嵌 aarch64-linux Zig）"
-	@scripts/zigdist-select.sh aarch64-linux || true
-	GOOS=linux   GOARCH=arm64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-arm64 $(PKG)
 	@echo ">>> windows/amd64（内嵌 x86_64-windows Zig）"
 	@scripts/zigdist-select.sh x86_64-windows || true
 	GOOS=windows GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS) -X main.buildTag=win10-native" $(TRIM) -o dist/$(BINARY)-windows-amd64.exe $(PKG)
@@ -103,11 +101,13 @@ release:
 	@ls -lh dist/ | awk '{print $$5, $$9}'
 	@$(MAKE) --no-print-directory release-tgz
 
-# ---- 把 dist/ 下每个产物打成带版本号的 tgz，放进 $(SFT_DIR)，每平台/架构只留最新两版 ----
+# ---- 把 dist/ 下指定产物打成带版本号的 tgz，放进 $(SFT_DIR)，每平台只留最新两版 ----
 # 命名: mizar_v<版本>-<平台-架构>[-.exe].tgz  例如 mizar_v0.8.12-linux-arm64.tgz
-# 平台/架构键：linux-amd64 / linux-arm64 / windows-amd64.exe / win7.exe
-# 清理策略：同一键下按版本号升序排列，仅保留最后两个（最新两版），更旧的删除。
-TARBALL_KEYS := linux-amd64 linux-arm64 windows-amd64.exe win7.exe
+# 平台键：linux-amd64 / windows-amd64.exe（默认 release）；
+#         linux-arm64 / win7.exe（独立按需任务用 TARBALL_KEYS=... 覆盖，只打/清自己那份）。
+# 清理策略：只对传入的键按版本号升序排列，仅保留最后两个（最新两版），更旧的删除。
+RELEASE_KEYS := linux-amd64 windows-amd64.exe
+TARBALL_KEYS ?= $(RELEASE_KEYS)
 release-tgz:
 	@if ! mkdir -p "$(SFT_DIR)" 2>/dev/null; then \
 		echo "  ⚠ 无法创建 $(SFT_DIR)（只读/不存在），跳过 tgz 打包"; exit 0; \
@@ -140,6 +140,8 @@ release-arm64:
 	@mkdir -p dist
 	@scripts/zigdist-select.sh aarch64-linux || true
 	GOOS=linux GOARCH=arm64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-arm64 $(PKG)
+	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
+	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=linux-arm64
 	@ls -lh dist/$(BINARY)-linux-arm64 | awk '{print $$5, $$9}'
 
 # 官方 SDK 编 Windows 产物 —— 目标是 Win8.1/10/11（Go 1.21+ 官方最低要求 Win10，
@@ -150,6 +152,7 @@ release-windows:
 	@scripts/zigdist-select.sh x86_64-windows || true
 	GOOS=windows GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS) -X main.buildTag=win10-native" $(TRIM) -o dist/$(BINARY)-windows-amd64.exe $(PKG)
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
+	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=windows-amd64.exe
 	@ls -lh dist/$(BINARY)-windows-amd64.exe | awk '{print $$5, $$9}'
 
 # Windows 7 / Server 2008 R2 专用：官方 Go 1.21+ 产物在 Win7 上启动即崩
@@ -158,6 +161,7 @@ release-windows:
 # 详见 third_party/go-win7/README.md 与 scripts/build-win7.sh。
 release-windows-win7:
 	@HOME="$${HOME:-/root}" scripts/build-win7.sh
+	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=win7.exe
 
 # 一次出两份 Windows 产物（内网同时有 Win7 和 Win10 机器时用这个）。
 # 两份差异只在「构建所用的 Go SDK」，业务代码完全一致；-version 会显示构建标识：
