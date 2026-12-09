@@ -62,19 +62,34 @@ def upload(s, release_id, path):
             print(f"  = {name} 已存在 (id={a['id']}), 跳过")
             return
     headers = {"Content-Type": "application/octet-stream"}
-    with path.open("rb") as f:
-        r = s.post(
-            f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets",
-            params={"name": name},
-            headers=headers,
-            data=f,
-            timeout=(30, 600),
-        )
-    if r.ok:
-        print(f"  + {name} 上传成功 ({path.stat().st_size} bytes)")
-    else:
-        print(f"  ! {name} 上传失败: {r.status_code} {r.text[:300]}")
-        sys.exit(1)
+    # 流式上传 + 重试：大文件直接 data=f 会把整块缓冲，代理链路上容易写超时。
+    # 用 (30, 120) 读/写超时，失败重试 3 次；每次重试前重开文件句柄。
+    last = None
+    for attempt in range(3):
+        try:
+            with path.open("rb") as f:
+                r = s.post(
+                    f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets",
+                    params={"name": name},
+                    headers=headers,
+                    data=f,
+                    timeout=(30, 120),
+                )
+            if r.ok:
+                print(f"  + {name} 上传成功 ({path.stat().st_size} bytes)", flush=True)
+                return
+            print(f"  ! {name} 上传失败: {r.status_code} {r.text[:200]}", flush=True)
+            if r.status_code < 500:
+                sys.exit(1)
+            last = f"HTTP {r.status_code}"
+        except Exception as e:  # 网络抖动 / 代理写超时
+            last = repr(e)
+            print(f"  ~ {name} 第 {attempt+1} 次失败: {last}", flush=True)
+        if attempt < 2:
+            import time
+            time.sleep(3)
+    print(f"  ! {name} 三次均失败: {last}", flush=True)
+    sys.exit(1)
 
 
 def create(s, tag, title, notes, assets, draft=False):

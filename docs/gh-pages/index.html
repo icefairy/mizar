@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.15</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.19</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -150,11 +150,11 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v0.8.15 · MCP 授权带出地址 + open_url + 任务书定时任务 + browser_use / pc_use</h3>
-          <p><strong>MCP 授权不再乱撞</strong>：stdio 保留 stderr 尾部、HTTP 401/403 返回带 <code>WWW-Authenticate</code> 的 <code>AuthError</code>，授权 URL 随 <code>mcp_call</code> 错误透出；新增 <code>open_url</code> 工具把地址交给用户。</p>
-          <p><strong>任务书 + 系统级定时任务</strong>：写 crontab / schtasks，到点由系统拉起 <code>mizar -taskbook</code>，运行记录落盘。</p>
-          <p><strong>内置浏览器 <code>browser_use</code> / Windows 桌面 <code>pc_use</code></strong>：零依赖 CDP 驱动真实浏览器；枚举窗口/OCR/合成点击。</p>
-          <p><strong>其它</strong>：默认模型更名 <code>deepseek-flash</code>；UA 全路径覆盖；TUI 拖选走 tcell 剪贴板；Web 静态资源 ETag。</p>
+          <h3>v0.8.19 · 历史 tool_call 自愈 + WebUI 会话历史分页</h3>
+          <p><strong>续接 400 自愈</strong>：历史 tool_call 的非法 JSON <code>arguments</code> 编码层自愈，孤儿工具结果降级为文本，不再被上游严格校验拒绝。</p>
+          <p><strong>WebUI 分页懒加载</strong>：会话刷新只拉最近 50 条，滚动到顶自动加载更早批次，长会话首屏不再卡顿。</p>
+          <p><strong>预编译资产</strong>：GitHub Release 提供四个平台 xz 包（linux-amd64 / linux-arm64 / windows-amd64.exe / win7.exe）。</p>
+          <p><strong>此前 v0.8.15</strong>：MCP 授权带出地址 + <code>open_url</code> + 任务书定时任务 + <code>browser_use</code> / <code>pc_use</code>。</p>
         </div>
         <div class="card">
           <h3>v0.8.9 · 学习闭环三件套（对齐 Hermes）</h3>
