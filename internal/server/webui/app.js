@@ -417,6 +417,7 @@
   let renderHost = null; // null = 直接渲染到 log
   let histLoading = false; // 正在加载更早历史（防重入）
   function resetTurn() {
+    cancelStreamRender(); // 切会话/新回合时取消挂起的流式渲染，避免渲染到新 body
     turnEl = null; thinkStepEl = null; thinkStepBuf = "";
     streamBody = null; streamBuf = ""; streamStep = -1; stepsBody = null;
   }
@@ -1610,6 +1611,42 @@
     scrollLog();
   }
 
+  // ---------- 流式渲染节流 ----------
+  // 背景：每个流式 delta 到来时若都做 md(streamBuf) 全量解析 + innerHTML 重建整棵 DOM，
+  // 成本随已输出文本长度线性增长（整轮 O(n²)），长回复时 CPU 可飙到 50%+ 并伴随
+  // scrollTop/scrollHeight 强制同步布局。这里把渲染合并到每 STREAM_RENDER_MS 一次：
+  // delta 只更新数据(streamBuf)并标记脏，定时器到点统一渲染一次；完成/中止时
+  // cancelStreamRender 取消挂起，由最终那次 full render 保证内容一致。
+  const STREAM_RENDER_MS = 50;
+  let streamRenderPending = false;
+  let streamRenderTimer = null;
+  let lastStreamRenderAt = 0;
+  function doStreamRender() {
+    streamRenderPending = false;
+    streamRenderTimer = null;
+    lastStreamRenderAt = Date.now();
+    const body = streamBody;
+    if (!body) return;
+    body.innerHTML = md(streamBuf);
+    const wrap = body.parentElement && body.parentElement.parentElement;
+    if (wrap) wrap.__raw = streamBuf;
+    body.classList.add("cursor");
+    scrollLog();
+  }
+  function scheduleStreamRender() {
+    streamRenderPending = true;
+    if (streamRenderTimer) return; // 已有尾沿定时器：本轮 delta 只累积数据，不重复调度
+    const wait = Math.max(0, STREAM_RENDER_MS - (Date.now() - lastStreamRenderAt));
+    streamRenderTimer = setTimeout(() => {
+      streamRenderTimer = null;
+      if (streamRenderPending) doStreamRender();
+    }, wait);
+  }
+  function cancelStreamRender() {
+    if (streamRenderTimer) { clearTimeout(streamRenderTimer); streamRenderTimer = null; }
+    streamRenderPending = false;
+  }
+
   // 流式：thinking 与 reply 都累加到最终答复框
   function handleStream(step, delta, kind) {
     if (!delta) return;
@@ -1639,10 +1676,11 @@
     }
     streamStep = step;
     streamBuf += delta;
-    body.parentElement.parentElement.__raw = streamBuf;
-    body.innerHTML = md(streamBuf);
-    body.classList.add("cursor");
-    scrollLog();
+    // 不再每个 token 都全量 md() + innerHTML 重建；交给节流器合并渲染。
+    // __raw 仍在此处即时更新（纯赋值，很轻），保证复制/持久化拿到最新全文。
+    const wrap = body.parentElement && body.parentElement.parentElement;
+    if (wrap) wrap.__raw = streamBuf;
+    scheduleStreamRender();
   }
   function finalizeStream() {
     if (streamBody) streamBody.classList.remove("cursor");
@@ -1994,6 +2032,7 @@
       });
       // 用户可能已切换到别的会话：此时当前 DOM 已不属于本轮，跳过渲染（服务端已落盘）。
       if (curConv === myConv) {
+        cancelStreamRender(); // 取消挂起的节流渲染，下面立即做一次完整渲染兜底
         if (j && j.aborted) {
           // 主动停止：不当作错误。保留已流式输出的部分内容，末尾补一条「已停止」提示。
           if (streamBuf) {
@@ -2021,6 +2060,7 @@
         pushQueue(text, myConv, "queue");
         flashQuick("服务端正忙，已排队，稍后自动发送");
       } else if (curConv === myConv) {
+        cancelStreamRender();
         const body = ensureReply();
         const wrap = body.parentElement.parentElement;
         wrap.className = "msg error";
