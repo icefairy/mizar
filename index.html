@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.15</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.19</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -125,7 +125,7 @@
     <section id="features">
       <h2>核心特性</h2>
       <div class="grid cols-3">
-        <div class="card"><h3>🚀 单个静态二进制</h3><p>未压缩 ~74MB、发布包 tar.gz ~23MB（均 strip，纯静态），无运行时依赖，无需 npm / Python / Docker，拷一个文件到目标机器即可运行。</p></div>
+        <div class="card"><h3>🚀 单个静态二进制</h3><p>内嵌 Zig 工具链，未压缩约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker，拷一个文件到目标机器即可运行。</p></div>
         <div class="card"><h3>🧩 TS/JS 插件热重载</h3><p>内嵌 esbuild 编译 TS，JS 免编译直跑 goja，修改即生效，无需重启。</p></div>
         <div class="card"><h3>📄 SKILL.md 技能</h3><p>纯文本技能文件，兼容 Anthropic/Hermes 生态；支持子目录布局 <code>&lt;name&gt;/SKILL.md</code>（可携带 references/ 等附属文件），frontmatter 解析后按需注入上下文。</p></div>
         <div class="card"><h3>🔌 MCP 协议</h3><p>接入任意语言实现的 MCP 服务器，工具生态不再受限。</p></div>
@@ -160,12 +160,11 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v0.8.15 · MCP 授权带出地址 + open_url + 任务书定时任务 + browser_use / pc_use</h3>
-          <p><strong>MCP 授权不再乱撞</strong>：stdio server 的 stderr 保留尾部（8KB 环形缓冲），HTTP 401/403 返回带 <code>WWW-Authenticate</code> 的 <code>AuthError</code>，授权提示与 URL 会随 <code>mcp_call</code> 错误一并透出；子进程退出即刻唤醒等待中的调用。新增 <code>open_url</code> 内置工具把授权地址一步交给用户（Linux <code>xdg-open</code> / macOS <code>open</code> / Windows <code>rundll32</code>，仅放行 http/https）。</p>
-          <p><strong>任务书 + 系统级定时任务</strong>：<code>~/.mizar/taskbooks/*.md</code> 写 <code>schedule/workdir/model</code> 与正文任务；注册后写入操作系统调度器（Linux 用户 crontab 标记块隔离 / Windows <code>schtasks</code>），到点由系统拉起 <code>mizar -taskbook</code>，运行记录落 <code>~/.mizar/taskruns/</code>。</p>
-          <p><strong>内置浏览器驱动 <code>browser_use</code></strong>：零依赖 CDP 驱动真实浏览器（打开/点击/填表/读正文/执行 JS/截图/多标签），随分发解压即用。<strong>Windows 桌面自动化 <code>pc_use</code></strong>：枚举窗口/控件、OCR、合成点击与输入。</p>
-          <p><strong>其它</strong>：默认模型更名 <code>deepseek-flash</code>；自定义 User-Agent 覆盖模型探测/MCP/插件全路径；TUI 拖选复制改走 tcell <code>SetClipboard</code>（SSH 下不再谎报成功）；Web 静态资源加 ETag 与 Cache-Control；思考参数按 ThinkingStyle 分离，默认只发标准 <code>reasoning_effort</code>。</p>
-          <p style="color:var(--muted);font-size:13px">完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
+          <h3>v0.8.19 · 历史 tool_call 自愈 + WebUI 会话历史分页</h3>
+          <p><strong>续接 400 自愈</strong>：历史 tool_call 的非法 JSON <code>arguments</code> 在编码层自愈（孤儿工具结果降级为文本），不再被上游严格校验拒绝。</p>
+          <p><strong>WebUI 会话历史分页懒加载</strong>：刷新只拉最近 50 条，滚动到顶自动加载更早批次，长会话首屏不再卡顿。</p>
+          <p><strong>预编译资产</strong>：GitHub Release 提供四个平台 xz 包（linux-amd64 / linux-arm64 / windows-amd64.exe / win7.exe）。</p>
+          <p><strong>v0.8.18 之前还有</strong>：MCP 授权带出地址 + <code>open_url</code> + 任务书定时任务 + <code>browser_use</code> / <code>pc_use</code>；完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
         </div>
         <div class="card">
           <h3>v0.8.9 · 学习闭环三件套（对齐 Hermes）</h3>
@@ -279,10 +278,11 @@
     <section id="quickstart">
       <h2>快速开始</h2>
       <div class="code">
-<span class="cm"># 下载单个文件（内网/离线首选）</span>
-curl -O http://192.168.1.10:8080/mizar-linux-amd64
-chmod +x mizar
-./mizar
+<span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
+curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.19/mizar-linux-amd64.xz
+xz -d mizar-linux-amd64.xz
+chmod +x mizar-linux-amd64
+./mizar-linux-amd64
 
 <span class="cm"># 启动后配置（TUI 内执行）</span>
 /provider &lt;baseURL&gt; &lt;apiKey&gt;
@@ -394,7 +394,7 @@ worktree_create {"branch":"exp"}
       <tr><td>内嵌编译器</td><td>—</td><td>✅ Zig（现场编 C/Zig）</td></tr>
       <tr><td>WASM 内核</td><td>—</td><td>✅ Zig→wasm（wazero）</td></tr>
       <tr><td>消息平台网关</td><td>✅ 22 个</td><td>❌ 定位外</td></tr>
-      <tr><td>会话全文搜索</td><td>✅ SQLite FTS5</td><td>❌ 可补</td></tr>
+      <tr><td>会话全文搜索</td><td>✅ SQLite FTS5</td><td>✅ SQLite FTS5（<code>session_search</code> / <code>/search</code>）</td></tr>
       <tr><td>终端后端</td><td>✅ 6 种（含 docker/ssh/modal）</td><td>🟡 仅本地</td></tr>
       <tr><td>多模态全家桶</td><td>✅ vision/tts/asr/computer_use</td><td>🟡 图片；其余靠 MCP</td></tr>
       <tr><td>多凭据池</td><td>✅ 同 provider 多 key + 冷却</td><td>❌ 仅多供应商</td></tr>
