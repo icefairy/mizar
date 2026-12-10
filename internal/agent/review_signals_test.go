@@ -30,26 +30,33 @@ func TestTrackerUserTurns(t *testing.T) {
 }
 
 func TestTrackerToolIterations(t *testing.T) {
+	// 技能阈值不是轮次阈值本身：newReviewSignalsTracker 会把它放大到 3 倍（下限 8），
+	// 因为工具密集的会话几轮就能攒够迭代数，过早复盘会反复发起大且 0 命中的旁路请求。
+	// 断言必须用 tracker 实际生效的阈值，否则测试锁的是旧语义（2026-12-10 修正）。
 	tr := newReviewSignalsTracker(3)
-	for i := 1; i <= 2; i++ {
+	n := tr.skillInterval
+	if n < 3 {
+		t.Fatalf("技能阈值异常: %d", n)
+	}
+	for i := 1; i < n; i++ {
 		due, sig := tr.OnToolIteration()
 		if due {
-			t.Errorf("第 %d 次迭代不该到期", i)
+			t.Errorf("第 %d 次迭代不该到期（阈值 %d）", i, n)
 		}
 		if sig.ToolIterationsSinceSkillReview != i {
 			t.Errorf("迭代数应 %d，got %d", i, sig.ToolIterationsSinceSkillReview)
 		}
 	}
-	// 第 3 次到期，但计数保留（等 CommitSkillReview 才清零）
+	// 第 n 次到期，但计数保留（等 CommitSkillReview 才清零）
 	due, sig := tr.OnToolIteration()
 	if !due {
-		t.Error("第 3 次迭代应到期")
+		t.Errorf("第 %d 次迭代应到期", n)
 	}
 	if !sig.SkillReviewDue {
 		t.Error("SkillReviewDue 应为 true")
 	}
-	if sig.ToolIterationsSinceSkillReview != 3 {
-		t.Errorf("到期时计数应保持 3（钩子看到的是钩子时刻的值），got %d", sig.ToolIterationsSinceSkillReview)
+	if sig.ToolIterationsSinceSkillReview != n {
+		t.Errorf("到期时计数应保持 %d（钩子看到的是钩子时刻的值），got %d", n, sig.ToolIterationsSinceSkillReview)
 	}
 	// 提交后清零
 	tr.CommitSkillReview()
@@ -61,13 +68,13 @@ func TestTrackerToolIterations(t *testing.T) {
 // TestTwoCountersIndependent 双计数器必须互不影响（这是 P2 的核心价值）。
 func TestTwoCountersIndependent(t *testing.T) {
 	tr := newReviewSignalsTracker(5)
-	// 连调 10 次工具，但一轮用户消息都没增加
-	for i := 0; i < 10; i++ {
+	// 连调足够多次工具（达到实际生效的技能阈值），但一轮用户消息都没增加
+	for i := 0; i < tr.skillInterval; i++ {
 		tr.OnToolIteration()
 	}
 	sig := tr.Signals()
 	if !sig.SkillReviewDue {
-		t.Error("工具迭代 10 次 ≥ 阈值 5，技能应到期")
+		t.Errorf("工具迭代 %d 次 ≥ 阈值 %d，技能应到期", tr.skillInterval, tr.skillInterval)
 	}
 	if sig.MemoryReviewDue || sig.UserTurnsSinceMemoryReview != 0 {
 		t.Error("用户轮数不该被工具调用影响")

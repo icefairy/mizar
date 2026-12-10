@@ -726,6 +726,27 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	if a.GoalService != nil {
 		a.GoalService.MarkHumanTurn()
 	}
+	// 后台复盘（BackgroundReview）：**整轮结束时**判定一次是否复盘。
+	//
+	// 为什么必须放 defer（2026-12-10 修）：此前判定挂在「工具步尾部」（循环内每次
+	// 工具调用之后），而一次提问往往要跑几十个工具步 —— 轮次计数器被当成步数用，
+	// 于是任务刚开始几步就攒够阈值、弹「🧠 已沉淀 技能 xxx」，与「一轮结束才整理」
+	// 的约定不符，还白烧一次大且 0 命中的旁路请求。Run 出口有多个返回点
+	// （reply / respond / 终止型工具 / 出错），只有 defer 能保证「恰好一次」。
+	if a.BgReview != nil {
+		defer func() {
+			if err != nil || strings.TrimSpace(reply) == "" {
+				return // 出错或被中止：没有可复盘的成果
+			}
+			skillDue := false
+			if a.ReviewSignals != nil {
+				skillDue = a.ReviewSignals.Signals().SkillReviewDue
+			}
+			if a.BgReview.AdvanceFor(a.ConvID, reply, msgs, skillDue) && a.ReviewSignals != nil {
+				a.ReviewSignals.CommitSkillReview()
+			}
+		}()
+	}
 
 	step := 0
 	stepWarned := false // 步数预算预警只提醒一次
@@ -1087,17 +1108,9 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			}
 		}
 
-		// BackgroundReview：仅在「一轮结束后」统一决定是否复盘（轮次到期 或 本轮
-		// 工具迭代累计达技能阈值），触发后清零技能计数。不再在工具调用中途发起。
-		if a.BgReview != nil {
-			skillDue := false
-			if a.ReviewSignals != nil {
-				skillDue = a.ReviewSignals.Signals().SkillReviewDue
-			}
-			if a.BgReview.Advance(reply, msgs, skillDue) && a.ReviewSignals != nil {
-				a.ReviewSignals.CommitSkillReview()
-			}
-		}
+		// ⚠ 后台复盘不在这里触发（见 Run 开头的 defer）：这里是「工具步」尾部，
+		// 一次提问往往要跑几十个工具步，每步都 Advance 会把轮次计数器当步数用 —
+		// 实测表现为「任务刚开始就弹『已沉淀 技能 xxx』」。复盘只在整轮结束时判定一次。
 
 		a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
 		step++

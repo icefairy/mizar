@@ -49,7 +49,9 @@ type BackgroundReviewConfig struct {
 	// 这样换个机器/换个 checkout 也还在。
 	ProjectSkillPrefix string
 	// OnReview 回调：每次 review 完成后调用（可选）。
-	OnReview func(summary string)
+	// convID 是触发该复盘的会话 id（可能为空）——调用方据此把 UI 轻提示投到
+	// 对应会话，而不是进程级「最后一个在跑的会话」（多会话并发时会串台）。
+	OnReview func(convID, summary string)
 }
 
 // DefaultBackgroundReviewConfig 返回默认配置。
@@ -97,6 +99,12 @@ func NewBackgroundReview(cfg BackgroundReviewConfig) *BackgroundReview {
 // skillDue：本轮内工具调用迭代是否已达到技能复盘阈值（由调用方从 ReviewSignals
 // 读得）。传 true 时，即便轮次未到期也会在本轮结束时发起一次复盘。返回是否真正发起。
 func (br *BackgroundReview) Advance(lastResponse string, msgs []Message, skillDue bool) bool {
+	return br.AdvanceFor("", lastResponse, msgs, skillDue)
+}
+
+// AdvanceFor 与 Advance 相同，但带上触发复盘的会话 id（convID），复盘完成后的
+// UI 轻提示会投递到该会话（多会话并发时不再串台）。convID 可为空。
+func (br *BackgroundReview) AdvanceFor(convID, lastResponse string, msgs []Message, skillDue bool) bool {
 	if !br.Enabled() || br.cfg.AuxLLM == nil {
 		return false
 	}
@@ -112,7 +120,7 @@ func (br *BackgroundReview) Advance(lastResponse string, msgs []Message, skillDu
 	if !shouldReview {
 		return false
 	}
-	return br.tryStartReview(lastResponse, msgs)
+	return br.tryStartReview(convID, lastResponse, msgs)
 }
 
 // ForceReview 立即触发一次复盘（显式调用，仍受最小时间间隔约束）。
@@ -127,13 +135,13 @@ func (br *BackgroundReview) ForceReviewWith(lastResponse string, msgs []Message)
 	if br == nil || !br.Enabled() || br.cfg.AuxLLM == nil {
 		return
 	}
-	br.tryStartReview(lastResponse, msgs)
+	br.tryStartReview("", lastResponse, msgs)
 }
 
 // tryStartReview 过最小时间间隔闸后异步发起一次复盘，返回是否真正发起。
 // 时间闸在此统一判定：无论轮次到期、技能迭代到期还是显式 Force，都受同一个
 // 15 分钟下限约束，避免短时间重复发起大且 0 命中的旁路请求。
-func (br *BackgroundReview) tryStartReview(lastResponse string, msgs []Message) bool {
+func (br *BackgroundReview) tryStartReview(convID, lastResponse string, msgs []Message) bool {
 	if !br.Enabled() || br.cfg.AuxLLM == nil {
 		return false
 	}
@@ -144,7 +152,7 @@ func (br *BackgroundReview) tryStartReview(lastResponse string, msgs []Message) 
 	}
 	br.lastReviewAt = time.Now()
 	br.mu.Unlock()
-	go br.triggerReview(lastResponse, msgs)
+	go br.triggerReview(convID, lastResponse, msgs)
 	return true
 }
 
@@ -181,7 +189,7 @@ func (br *BackgroundReview) SetEnabled(on bool) {
 	br.mu.Unlock()
 }
 
-func (br *BackgroundReview) triggerReview(lastResponse string, msgs []Message) {
+func (br *BackgroundReview) triggerReview(convID, lastResponse string, msgs []Message) {
 	if !br.Enabled() {
 		return
 	}
@@ -223,7 +231,7 @@ func (br *BackgroundReview) triggerReview(lastResponse string, msgs []Message) {
 		return
 	}
 	if br.cfg.OnReview != nil {
-		br.cfg.OnReview("已沉淀 " + strings.Join(wrote, " + "))
+		br.cfg.OnReview(convID, "已沉淀 "+strings.Join(wrote, " + "))
 	}
 }
 
