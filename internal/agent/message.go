@@ -22,6 +22,13 @@ const (
 	KindSummary    = "summary"     // 压缩生成的会话摘要（role=user）
 	KindMemory     = "memory"      // 结构化记忆快照（role=user，追加在历史之后）
 	KindSkill      = "skill"       // 按本轮任务注入的相关技能（role=user，追加在历史之后）
+	// KindVolatile 工具/技能/插件清单（role=user，追加在本轮 turn 之后）。
+	//
+	// 为什么不是 system：这部分会随「插件热加载 / tool_search 加载延迟工具 /
+	// 技能沉淀」变化。放在 system 里，一变就作废整条前缀（含全部历史）；
+	// 而若另起一条 role=system 的消息，网关为了兼容「system 只能出现一次」的
+	// 严格上游，会把所有 system 合并回首位——等于没挪。因此必须是 user 角色。
+	KindVolatile = "volatile"
 )
 
 // Message 一条对话消息。
@@ -159,7 +166,7 @@ type ToolCallRef struct {
 //   - 只有 user/assistant 的普通消息可切
 func (m Message) IsCutPoint() bool {
 	switch m.Kind {
-	case KindToolResult, KindSummary, KindMemory, KindSkill:
+	case KindToolResult, KindSummary, KindMemory, KindSkill, KindVolatile:
 		return false
 	}
 	return m.Role == RoleUser || m.Role == RoleAssistant

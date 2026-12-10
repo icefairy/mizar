@@ -64,10 +64,14 @@ func TestIndexModeDefers(t *testing.T) {
 	if len(a.DeferredTools()) == 0 {
 		t.Error("应存在延迟工具")
 	}
-	// 系统提示应含索引段
-	p := a.SystemPrompt()
+	// 索引段现在在 volatile 层（v0.8.23 从 system 挪出，作 user 消息追加在 turn 之后）
+	p := a.VolatilePrompt()
 	if !strings.Contains(p, "按需加载的工具") || !strings.Contains(p, "db_query") || !strings.Contains(p, "tool_search") {
 		t.Errorf("索引段缺失:\n%s", p)
+	}
+	// system 前缀必须不含索引段（否则工具变化会作废整条历史缓存）
+	if sp := a.SystemPrompt(); strings.Contains(sp, "按需加载的工具") {
+		t.Errorf("索引段不应留在 system 前缀里:\n%s", sp)
 	}
 }
 

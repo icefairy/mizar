@@ -55,9 +55,14 @@ func TestHooksLLMRequestCanModifyMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// system + task（user，尾部带当前时间）+ Hook 注入 = 3
-	if len(got) != 3 {
-		t.Fatalf("llm saw %d messages, want 3 (hook injection): %+v", len(got), got)
+	// system + 本轮 turn + volatile（工具/技能清单）+ Hook 注入 = 4
+	// （volatile 自 v0.8.23 从 system 挪成 user 消息，见 VolatilePrompt）
+	want := 4
+	if a.VolatilePrompt() == "" {
+		want = 3
+	}
+	if len(got) != want {
+		t.Fatalf("llm saw %d messages, want %d (hook injection): %+v", len(got), want, got)
 	}
 	// 关键断言：注入的内容真的进了模型输入（而不是只改了个副本）
 	found := false

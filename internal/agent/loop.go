@@ -439,7 +439,7 @@ const stableBasePrompt = `你是开阳(Mizar) Agent，一个自举的编码智�
 //     此时由调用方注入文本格式指令（WeakModelTuner 升级提示里已含）。
 const replyFormatSection = `
 ## 回复方式
-- 执行操作：调用对应工具（工具列表见下）
+- 执行操作：调用对应工具（可用工具清单见本轮「可用能力」段）
 - 回答用户/宣布任务完成：调用 respond 工具，text 参数填你要说的内容
 - 一次只调一个工具；工具结果返回后再决定下一步
 
@@ -462,8 +462,23 @@ const replyFormatSection = `
 这次收尾会被拦下并提醒你继续——“干到一半就说做完了”是最常见的失败模式。
 `
 
-// SystemPrompt 构建三层系统提示：stable（identity+基础指令）→ context（SOUL+AGENTS+工作目录）→ volatile（工具+插件）。
-// 结果被缓存——只有 volatile 部分在插件热加载后失效，stable+context 前缀保持字节级稳定。
+// SystemPrompt 构建 system 提示（**只含稳定层**）。
+//
+// 2026-12-10 拆层：原来是 stable + context + volatile 三段拼一条 system，
+// 但 volatile（工具清单 / 技能索引 / 插件与宿主函数说明）会随
+// 「插件热加载、tool_search 加载延迟工具、技能沉淀」变化——一变就把
+// 整条 system 连同其后全部历史的前缀缓存作废。
+//
+// 现在 volatile 拆出去由 VolatilePrompt() 生成，作为一条 **role=user**
+// 的消息追加在本轮 turn 之后（见 Run）。为什么必须 user 而不是另起一条
+// system：网关为兼容「system 只能出现一次」的严格上游（vLLM 等）会把所有
+// system 按序合并回首位——那样等于没挪。
+//
+// 剩下的两层在会话内字节级稳定：
+//   - Stable：identity + 基础指令
+//   - Context：SOUL.md + 用户指令 + AGENTS.md + 工作目录 + 计划/拷问模式段
+//
+// 只有计划/拷问模式开关会改变它（promptModeVer 控制失效）。
 func (a *Agent) SystemPrompt() string {
 	ver := a.modeVersion()
 	if a.systemPromptCache != "" && a.promptModeVer == ver {
@@ -479,13 +494,25 @@ func (a *Agent) SystemPrompt() string {
 	// === 2. Context 层：SOUL.md + 用户自定义指令 + 上下文文件 + 工作目录 ===
 	sb.WriteString(a.buildContextSection())
 
-	// === 3. Volatile 层：工具列表 + 插件信息（工具变化时通过 ReloadTools 失效缓存）===
+	// === 3. 回复格式：协议语义，不随工具/技能变化 ===
 	sb.WriteString(replyFormatSection)
-	sb.WriteString(a.buildVolatileSection())
 
 	a.systemPromptCache = sb.String()
 	a.promptModeVer = ver
 	return a.systemPromptCache
+}
+
+// VolatilePrompt 构建 volatile 层：工具清单 + 工具索引 + 技能索引/正文 + 插件与宿主函数说明。
+//
+// 这一层**不进 system**，由 Run 作为一条 KindVolatile 的 user 消息追加在本轮
+// turn 之后。收益：
+//   - 插件热加载 / tool_search 加载工具 / 技能沉淀只让这一条消息失效，
+//     system + 全部历史 + 本轮 turn 的前缀仍然命中；
+//   - 因为不写回 Initial，它不会逐轮累积。
+//
+// 内容为空时返回空串（调用方据此跳过插入）。
+func (a *Agent) VolatilePrompt() string {
+	return a.buildVolatileSection()
 }
 
 // modeVersion 汇总影响 system prompt 的模式版本号（计划模式 + 拷问模式）。
@@ -607,9 +634,12 @@ func (a *Agent) buildVolatileSection() string {
 	return sb.String()
 }
 
-// ReloadTools 插件热加载后调用：使 SystemPrompt 缓存失效。
-// 注意：缓存友好约束下，热加载会破坏前缀缓存一次——这是显式 trade-off，
-// 调用方应仅在"确实新增工具"时使用，而非每次轮询都调用。
+// ReloadTools 插件热加载 / 工具或技能集合变化后调用：使 system 提示缓存失效。
+//
+// 2026-12-10 起工具清单已从 system 挪到 VolatilePrompt()（作为 user 消息追加在
+// 本轮 turn 之后），因此这里的失效**不再作废历史前缀**——下一轮重建出的只是
+// 那条 volatile 消息的内容。保留该调用是为了「模式段/上下文段」等仍读实时状态的
+// 场景能立刻生效。
 func (a *Agent) ReloadTools() {
 	a.systemPromptCache = ""
 }
@@ -727,6 +757,17 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		if rel := strings.TrimSpace(a.SkillRelevant(task)); rel != "" {
 			msgs = append(msgs, Message{Role: RoleUser, Kind: KindSkill, Content: rel})
 		}
+	}
+	// 工具清单 / 技能索引 / 插件与宿主函数说明：从 system 挪到这里（v0.8.23）。
+	//
+	// 为什么是 user 而不是 system：网关（璇玑）为兼容「system 只能出现一次」的
+	// 严格上游，会把所有 role=system 的消息合并回首位——那样挪出来等于没挪，
+	// 一次插件热加载照样作废整条前缀。用 user 角色才能让它真正落在后缀里。
+	//
+	// 为什么放在 turn 之后而不是之前：放之前会挤掉 turn 在历史里的位置，
+	// 下一轮的前缀在历史末尾就断了；放之后前缀可覆盖到整条 turn。
+	if vol := strings.TrimSpace(a.VolatilePrompt()); vol != "" {
+		msgs = append(msgs, Message{Role: RoleUser, Kind: KindVolatile, Content: vol})
 	}
 	if mem := strings.TrimSpace(a.MemoryPrompt); mem != "" {
 		msgs = append(msgs, Message{Role: RoleUser, Kind: KindMemory, Content: mem})
