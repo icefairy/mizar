@@ -109,13 +109,20 @@ func TestRunNoClientClockInjection(t *testing.T) {
 			t.Fatalf("客户端不应再注入时钟/时间提示（交给网关），第 %d 条: %q", i, m.Content)
 		}
 	}
-	// system + 2 历史 + turn = 4 条；turn 必须是纯任务文本
+	// system + 2 历史 + turn (+ volatile) ；turn 必须是纯任务文本
 	if len(got) < 4 {
 		t.Fatalf("消息数异常: %d", len(got))
 	}
-	last := got[len(got)-1]
-	if last.Role != RoleUser || last.Content != "继续" {
-		t.Fatalf("最后一条应为本轮纯任务 user 消息，got role=%s content=%q", last.Role, last.Content)
+	// turn 是最后一条「普通」user 消息（volatile/记忆等运行时注入排在它之后）
+	turnIdx := -1
+	for i := len(got) - 1; i >= 0; i-- {
+		if got[i].Role == RoleUser && got[i].Kind == "" {
+			turnIdx = i
+			break
+		}
+	}
+	if turnIdx < 0 || got[turnIdx].Content != "继续" {
+		t.Fatalf("应有一条纯任务 user 消息「继续」，got idx=%d", turnIdx)
 	}
 }
 
@@ -143,19 +150,31 @@ func TestRunKeepsCacheablePrefixStable(t *testing.T) {
 	if len(runs) != 2 {
 		t.Fatalf("捕获请求数 = %d，应为 2", len(runs))
 	}
-	// 第一轮请求：[system, turn"第一轮"]；第二轮：[system, user"第一轮", assistant"ok", turn"第二轮"]。
-	// 第一轮请求整体应作为第二轮请求的前缀，逐条比对。
-	for i := 0; i < len(runs[0]); i++ {
-		if i >= len(runs[1]) {
-			t.Fatalf("第二轮消息数偏少: %d vs %d", len(runs[1]), len(runs[0]))
+	// 第一轮请求：[system, turn"第一轮", volatile]；
+	// 第二轮：[system, user"第一轮", assistant"ok", turn"第二轮", volatile]。
+	// 缓存前缀 = system + 历史 + 上一轮 turn，逐条比对（跳过每轮重算的 volatile）。
+	stripVolatile := func(ms []Message) []Message {
+		out := make([]Message, 0, len(ms))
+		for _, m := range ms {
+			if m.Kind == KindVolatile {
+				continue
+			}
+			out = append(out, m)
 		}
-		if runs[0][i].Role != runs[1][i].Role || runs[0][i].Content != runs[1][i].Content {
+		return out
+	}
+	a0, a1 := stripVolatile(runs[0]), stripVolatile(runs[1])
+	for i := 0; i < len(a0); i++ {
+		if i >= len(a1) {
+			t.Fatalf("第二轮消息数偏少: %d vs %d", len(a1), len(a0))
+		}
+		if a0[i].Role != a1[i].Role || a0[i].Content != a1[i].Content {
 			t.Fatalf("第 %d 条前缀发生变化（缓存会失效）：\n第一轮 %.80q\n第二轮 %.80q",
-				i, runs[0][i].Content, runs[1][i].Content)
+				i, a0[i].Content, a1[i].Content)
 		}
 	}
-	if got := runs[1][len(runs[1])-1].Content; got != "第二轮" {
-		t.Fatalf("第二轮末条应为本轮纯任务文本, got %q", got)
+	if got := a1[len(a1)-1].Content; got != "第二轮" {
+		t.Fatalf("第二轮末条（去掉 volatile 后）应为本轮纯任务文本, got %q", got)
 	}
 }
 

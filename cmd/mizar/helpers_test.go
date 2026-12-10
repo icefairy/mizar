@@ -47,9 +47,13 @@ func TestOnPluginFileWritten(t *testing.T) {
 	if _, ok := pm.Get("ping"); !ok {
 		t.Fatal("tool_ping should be registered after auto reload")
 	}
-	// 系统提示缓存应已失效（ReloadTools 清空后 SystemPrompt 重建包含新工具）
-	if !strings.Contains(a.SystemPrompt(), "ping") {
-		t.Fatal("SystemPrompt should contain the new tool after reload")
+	// v0.8.23 起工具清单在 volatile 层（user 消息，追加在 turn 之后），不在 system 里。
+	// 这样热加载只让本轮 volatile 变一次，不再作废 system + 全部历史的前缀缓存。
+	if !strings.Contains(a.VolatilePrompt(), "ping") {
+		t.Fatal("VolatilePrompt should contain the new tool after reload")
+	}
+	if strings.Contains(a.SystemPrompt(), "- ping:") {
+		t.Fatal("工具清单不该回到 system 前缀里")
 	}
 
 	// 2) 非插件目录 → 不触发

@@ -104,9 +104,15 @@ func TestSkillChangeKeepsHistoryPrefixStable(t *testing.T) {
 	if !strings.Contains(runs[0][i0].Content, "任务A") || !strings.Contains(runs[1][i1].Content, "任务B") {
 		t.Errorf("技能内容未按任务更新: %q / %q", runs[0][i0].Content, runs[1][i1].Content)
 	}
-	// 技能应是最后一条（turn 之后）。
-	if i0 != len(runs[0])-1 {
-		t.Errorf("技能应为最后一条, got idx=%d len=%d", i0, len(runs[0]))
+	// 技能必须在 turn 之后（v0.8.23 起 volatile 消息也排在技能之后，故不再要求「最后一条」）
+	turnIdx := -1
+	for i, m := range runs[0] {
+		if m.Role == RoleUser && m.Kind == "" {
+			turnIdx = i
+		}
+	}
+	if turnIdx < 0 || i0 <= turnIdx {
+		t.Errorf("技能应在本轮 turn 之后, skillIdx=%d turnIdx=%d", i0, turnIdx)
 	}
 }
 
