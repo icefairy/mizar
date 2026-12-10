@@ -1,3 +1,23 @@
+## [v0.8.22] — 2026-12-10 后台复盘改回「整轮结束才整理」
+
+- **问题**：WebUI 里新开一轮刚跑几步，右下角就弹「🧠 已沉淀 技能 project-xxx」，用户质问
+  「之前不是约定一轮结束才整理吗」。日志印证：`[bg-review] 已沉淀 技能 project-mizar`
+  出现在某轮的第 6 个工具步，而那一轮还要再跑十几步才收尾。
+- **根因**：复盘判定挂在主循环内的「工具步尾部」（每执行完一次工具调用就 `Advance` 一次），
+  而 `Advance` 的第一件事是 `turnsSinceLastReview++` —— **轮次计数器被当成步数用**。
+  一次提问几十个工具步，几步就攒满阈值；即便阈值没到，`skillDue`（工具迭代达技能阈值）
+  也在中途命中。于是「一轮结束才整理」的约定在实现上从未成立。
+- **修复**：把判定整段搬到 `Run` 的 `defer`（唯一收口点）。这样无论从哪条路径退出
+  （reply / respond / 终止型工具），**每轮恰好判定一次**；出错/被中止的轮次不复盘（没有可复盘的成果）。
+  循环内只保留 `OnToolIteration()` 计数推进。
+- **顺带修通知串台**：`OnReview` 回调增加 `convID` 参数，`registerUINotice` 改为
+  `func(convID, text string)`，WebUI 侧不再用进程级 `RunConv()`（多会话并发时它会指向
+  最后开跑的那个会话）——提示只落到真正触发复盘的会话里。TUI 单会话忽略 convID。
+- **测试**：新增 `TestBgReviewOnlyAtTurnEnd`（5 工具步 + reply，断言复盘只发起 **1** 次而非 5 次）
+  与 `TestBgReviewNotFiredOnError`；顺带修正两个锁旧语义的 `review_signals_test` 用例
+  （技能阈值实际会放大到轮次阈值的 3 倍、下限 8，测试却按 1:1 断言，早已是预存失败）。
+  `internal/agent` 全量测试通过。
+
 ## [v0.8.21] — 2026-12-09 自动压缩摘要请求超限自愈
 
 - **问题**：WebUI 长会话命令行持续报 `query.compact_fail ... err= summarize: llm status 400:

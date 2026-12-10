@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.21`**
+**当前版本：`v0.8.22`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.21-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.22-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -42,6 +42,35 @@
 > 🎧 项目介绍语音版：[docs/mizar-intro.ogg](docs/mizar-intro.ogg)（TTS 合成，约 20 秒）
 
 姊妹项目 [璇玑 (Xuanji)](https://github.com/icefairy/xuanji) 取北斗一二星（枢纽之意），负责 AI 网关汇聚与路由；Mizar 取北斗第六星（辅星相伴之意），负责 Agent 本体与自举扩展。一枢纽，一自举，同源同构。
+
+---
+
+## v0.8.22 亮点：自愈 · 不空转 · 无边界 · 复盘不抢跑
+
+v0.8.17 ~ v0.8.22 连续几发，横跨「会话能不能救回来」到「标签页会不会烧 CPU」，
+再到「后台复盘该在什么时候动手」：
+
+- **后台复盘不抢跑（v0.8.22）**：自动沉淀技能/记忆的判定此前挂在「工具步尾部」——
+  一次提问几十个工具步，轮次计数器被当步数用，几步就攒满阈值，于是**新一轮刚开跑就弹
+  「已沉淀 技能 xxx」**。现在整段搬到 `Run` 的 `defer`：每轮恰好判定一次、只在一轮真正
+  收尾后动手；出错/被中止的轮次不复盘。顺带修掉多会话下轻提示投错会话（`OnReview` 带 `convID`）。
+
+- **压缩超限自愈（v0.8.21）**：自动压缩不再裸发全量。`SummarizeSafe` 先试全量，撞 400 时从上游错误体里
+  **解析真实上下文上限**（`> N maximum` / `maximum context length is N`），按 `上限×80%` 一次截断重试，
+  彻底与本地虚高的 `context_window` 配置解耦——本地标 1M、网关实际 100k 也能压成功。
+- **历史 tool_call 自愈（v0.8.19）**：历史里被截断的非法 `arguments` 在**编码层**自愈
+  （不声明为 `tool_calls`，其工具结果降级为普通文本），续接不再被上游 `must be valid JSON` 拒成 400；
+  裸字符串参数放行，避免误杀插件工具。三类历史防御（孤儿配对 / 空工具名 / 非法 args）互不覆盖。
+- **WebUI 流式节流（v0.8.20）**：长回复流式时每个 token 都把整段文本重跑 `md()` + `innerHTML=` 重建 DOM，
+  成本 O(n²)。改 50ms 尾沿节流后 innerHTML 赋值 **401 次 → 6 次（-98.5%）**，64K 字解析 823ms → 92ms，
+  标签页 CPU 从 50%+ 回落；后端/协议零改动。
+- **会话历史分页（v0.8.18）**：`/web/api/conversation` 加 `limit`/`offset`/`before`（绝对索引锚点，
+  运行中新增消息不影响翻页），刷新只拉最近 50 条，滚到顶自动续载，1304 条的会话首屏不再卡死。
+- **文件工具无边界（v0.8.17）**：WebUI 取消 workdir 强制隔离，`read/write/edit/ls/grep/find` 绝对路径
+  可访问磁盘任意文件；提示层同时明确「工作目录只是相对路径基准，**不是访问边界**」，消除模型自我设限。
+- **缓存命中优化（v0.8.16）**：旁路请求降本 + 请求来源用量日志 + 一轮结束判定，长会话不再反复打穿前缀缓存。
+- **授权不再卡死（v0.8.15）**：MCP HTTP 401/403 返回结构化 `AuthError` 并带出授权地址，配 `open_url`
+  一步交给你本人登录——**不替用户自动登录，也不反复重试**。
 
 ---
 
@@ -323,7 +352,7 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 | Windows 聊天区滚一下滚轮就提示「任务已取消」 | ConPTY 把泄漏的鼠标事件还原成 `ESC[<35;66;61M`，tcell 把开头 `ESC` 当成真 Esc | Esc 先挂起并等待坐标序列（v0.7.2 补全为多批兜底） |
 | 长任务跑着时输入框发涩 | 每 60~100ms 全量重绘，Markdown 渲染 52.7ms/次、状态栏重算 4.8ms/次 | 渲染/状态栏缓存 + 重绘合并 → 0.49ms / 1.4µs |
 
-另外：**发布资产一律 xz 压缩**（126/119/168 MB → 74/68/110 MB），因为未压缩包在本地上传链路上几乎传不完。
+另外：**发布资产一律 xz 压缩**（128/121/170 MB → 72/66/107 MB），因为未压缩包在本地上传链路上几乎传不完。
 
 ## v0.7.0 亮点：把「计算」和「编译」都装进一个文件
 
@@ -974,7 +1003,7 @@ mizar/
 **唯一真源**：`cmd/mizar/main.go` 第 57 行
 
 ```go
-var version = "v0.8.21"
+var version = "v0.8.22"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -982,7 +1011,7 @@ var version = "v0.8.21"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.21-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.22-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |
@@ -1117,18 +1146,18 @@ make release-xz-arm64  # 只编 arm64 并压成 dist/mizar-linux-arm64.xz
 ```
 
 > **发布到 GitHub 的资产一律压缩**：release 上只放 `.xz`，不放未压缩的裸二进制。
-> 未压缩 126/119/168 MB 在本地上传链路（经常被 RST 或触发「60 秒无数据」超时）
-> 几乎传不上去；`xz -T0 -6` 后约 74/68/110 MB，成功率高得多。
+> 未压缩 128/121/170 MB 在本地上传链路（经常被 RST 或触发「60 秒无数据」超时）
+> 几乎传不上去；`xz -T0 -6` 后约 72/66/107 MB，成功率高得多。
 > 下载后解压：`xz -d mizar-linux-amd64.xz && chmod +x mizar-linux-amd64`。
 
 实测产物（0.17.1，Zig 只嵌自己那份）：
 
 | 产物 | 大小 | 内嵌归档 | 下载体积（xz -6） |
 |---|---|---|---|
-| `mizar-linux-amd64` | 126 MB | `zig-x86_64-linux-0.17.1.tar.xz`（55 MB） | 74 MB |
-| `mizar-linux-arm64` | 119 MB | `zig-aarch64-linux-0.17.1.tar.xz`（51 MB） | 68 MB |
-| `mizar-windows-amd64.exe` | 168 MB | `zig-x86_64-windows-0.17.1.zip`（96 MB） | 106 MB |
-| `mizar-win7.exe` | 168 MB | 同上 | 106 MB |
+| `mizar-linux-amd64` | 128 MB | `zig-x86_64-linux-0.17.1.tar.xz`（55 MB） | 72 MB |
+| `mizar-linux-arm64` | 121 MB | `zig-aarch64-linux-0.17.1.tar.xz`（51 MB） | 66 MB |
+| `mizar-windows-amd64.exe` | 170 MB | `zig-x86_64-windows-0.17.1.zip`（96 MB） | 107 MB |
+| `mizar-win7.exe` | 170 MB | 同上 | 107 MB |
 
 ### Windows 两份产物（Win7 / Win10+ 分开）
 

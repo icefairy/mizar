@@ -3338,7 +3338,7 @@ func runTUI(a *agent.Agent, st *session.Store, sessionID *string, titleCache *se
 	m.sessionIDFn = func() string { return *sessionID }
 	m.mcpStats = mcpStats
 	// 后台自学习等轻提示 → 状态栏 toast（仅在有写入时才推，见 BackgroundReview）。
-	registerUINotice(m.showNotice)
+	registerUINotice(func(_, text string) { m.showNotice(text) })
 	if err := m.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI 退出: %v，回退经典模式\n", err)
 		fmt.Println(banner())

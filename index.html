@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.19</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.22</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -160,11 +160,14 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v0.8.19 · 历史 tool_call 自愈 + WebUI 会话历史分页</h3>
-          <p><strong>续接 400 自愈</strong>：历史 tool_call 的非法 JSON <code>arguments</code> 在编码层自愈（孤儿工具结果降级为文本），不再被上游严格校验拒绝。</p>
-          <p><strong>WebUI 会话历史分页懒加载</strong>：刷新只拉最近 50 条，滚动到顶自动加载更早批次，长会话首屏不再卡顿。</p>
-          <p><strong>预编译资产</strong>：GitHub Release 提供四个平台 xz 包（linux-amd64 / linux-arm64 / windows-amd64.exe / win7.exe）。</p>
-          <p><strong>v0.8.18 之前还有</strong>：MCP 授权带出地址 + <code>open_url</code> + 任务书定时任务 + <code>browser_use</code> / <code>pc_use</code>；完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
+          <h3>v0.8.22 · 后台复盘只在整轮结束后整理 + 压缩超限自愈 + 流式节流</h3>
+          <p><strong>后台复盘不抢跑</strong>：自动沉淀技能/记忆的判定此前挂在「工具步尾部」——一次提问几十个工具步，轮次计数器被当步数用，几步就攒满阈值，新一轮刚开跑就弹「已沉淀 技能 xxx」。现在整段搬到 <code>Run</code> 的 <code>defer</code>：<strong>每轮恰好判定一次，只在一轮真正收尾后动手</strong>；出错/被中止的轮次不复盘；轻提示带 <code>convID</code>，多会话不再串台。</p>
+          <p><strong>压缩超限自愈</strong>：自动压缩不再裸发全量——撞 400 时从上游错误体解析<strong>真实上下文上限</strong>（<code>&gt; N maximum</code>），按「上限 × 80%」一次截断重试，与本地虚高的 <code>context_window</code> 彻底解耦。本地标 1M、网关实际 100k 也能压成功。</p>
+          <p><strong>WebUI 流式节流</strong>：此前每个 stream token 都把整段文本重跑 <code>md()</code> + 重建 DOM，成本 O(n²)，长回复标签页 CPU 飙到 50%+。<code>innerHTML</code> 赋值 <strong>401 → 6 次（-98.5%）</strong>，64K 字解析 823ms → 92ms，后端零改动。</p>
+          <p><strong>历史 tool_call 自愈</strong>：被截断的非法 <code>arguments</code> 在编码层自愈（孤儿工具结果降级为文本），续接不再被上游 <code>must be valid JSON</code> 拒成 400；裸字符串参数放行，不误杀插件工具。</p>
+          <p><strong>会话历史分页</strong>（v0.8.18）：<code>/web/api/conversation</code> 支持 <code>limit/offset/before</code>，刷新只拉最近 50 条，滚到顶自动续载。</p>
+          <p><strong>文件工具无边界</strong>（v0.8.17）：取消 workdir 强制隔离，绝对路径可访问磁盘任意文件；提示层明确「工作目录只是相对路径基准，<strong>不是访问边界</strong>」。</p>
+          <p><strong>预编译资产</strong>：GitHub Release 提供四个平台 xz 包（linux-amd64 / linux-arm64 / windows-amd64.exe / win7.exe）。完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
         </div>
         <div class="card">
           <h3>v0.8.9 · 学习闭环三件套（对齐 Hermes）</h3>
@@ -279,7 +282,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.19/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.22/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64

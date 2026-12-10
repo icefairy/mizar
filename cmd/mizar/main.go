@@ -54,7 +54,7 @@ import (
 	"mizar/internal/win32"
 )
 
-var version = "v0.8.21"
+var version = "v0.8.22"
 
 // ---------------------------------------------------------------------------
 // UI 轻提示（后台自学习等「非当前轮」异步结果的一处统一出口）
@@ -65,11 +65,13 @@ var version = "v0.8.21"
 // ---------------------------------------------------------------------------
 var uiNotices struct {
 	mu  sync.Mutex
-	fns []func(string)
+	fns []func(convID, text string)
 }
 
 // registerUINotice 注册一个 UI 轻提示接收者（TUI / WebUI 启动时各注册一个）。
-func registerUINotice(fn func(string)) {
+// convID 是该提示所属会话（可能为空 = 不分会话）；TUI 只有单会话，忽略即可，
+// WebUI 用它投递到对应会话的 toast，避免多会话并发时「A 的沉淀提示弹到 B」。
+func registerUINotice(fn func(convID, text string)) {
 	if fn == nil {
 		return
 	}
@@ -80,14 +82,19 @@ func registerUINotice(fn func(string)) {
 
 // emitUINotice 把一条轻提示推给所有已注册的 UI（无接收者则丢弃）。
 func emitUINotice(text string) {
+	emitUINoticeFor("", text)
+}
+
+// emitUINoticeFor 把一条轻提示推给指定会话的 UI（convID 为空 = 广播）。
+func emitUINoticeFor(convID, text string) {
 	if text == "" {
 		return
 	}
 	uiNotices.mu.Lock()
-	fns := append([]func(string){}, uiNotices.fns...)
+	fns := append([]func(string, string){}, uiNotices.fns...)
 	uiNotices.mu.Unlock()
 	for _, fn := range fns {
-		fn(text)
+		fn(convID, text)
 	}
 }
 
@@ -1190,7 +1197,7 @@ func main() {
 			refreshMemPrompt() // 写入即生效
 			return nil
 		},
-		OnReview: func(summary string) {
+		OnReview: func(convID, summary string) {
 			log.Printf("[bg-review] %s", summary)
 			// 技能可能刚被写入/更新：内存里的 skm 不会自动重扫，必须重载，
 			// 否则新沉淀的项目技能要等下次启动才进系统提示（本该「下次聊到就恢复」
@@ -1199,7 +1206,8 @@ func main() {
 			a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode())
 			a.ReloadTools()
 			// 推 UI 轻提示（TUI 状态栏 toast / WebUI 通知）；仅在有写入时才走到这里。
-			emitUINotice("🧠 " + summary)
+			// 带 convID：多会话并发时提示只落到触发复盘的那个会话。
+			emitUINoticeFor(convID, "🧠 "+summary)
 		},
 	})
 	if bgReviewEnabled {
@@ -3254,8 +3262,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		// 插件 ws_emit 能力：注入 Server 广播
 		host.WSEmit = func(event, dataJSON string) { srv.EmitToWS(event, dataJSON) }
 		// 后台自学习等轻提示 → WebUI（走既有 notice 事件，前端渲染为系统提示行）。
-		registerUINotice(func(text string) {
-			srv.EmitNotice(srv.RunConv(), text)
+		registerUINotice(func(convID, text string) {
+			srv.EmitNotice(convID, text) // convID 为空时 EmitNotice 广播
 		})
 		// 子任务进度推送（GAP-S3 收尾）：delegate_task 派发的运行中子任务
 		// 每步进度实时广播到 /ws（event=subagent_progress, data={id,line}）。
