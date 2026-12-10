@@ -145,6 +145,8 @@ type SubagentManager struct {
 	tuner       *WeakModelTuner
 	customTypes map[string]AgentType // 用户自定义子代理类型（GAP-S1 第二层），nil = 无
 	sem         chan struct{}        // 并发上限
+	// parentSessionID 取主代理当前会话 id（出站 x-session-id 继承用，nil = 不继承）。
+	parentSessionID func() string
 }
 
 // SetOnProgress 注册进度推送回调（GAP-S3 收尾：推送式可见性）。nil = 关闭。
@@ -203,6 +205,9 @@ type SubagentConfig struct {
 	Compactor *Compactor
 	// Tuner 弱模型宽容策略（重试/解析降级）。nil = 不启用。
 	Tuner *WeakModelTuner
+	// ParentSessionID 取主代理当前会话 id（出站 x-session-id 继承）。
+	// nil = 子代理不带头（行为与升级前一致）。
+	ParentSessionID func() string
 }
 
 func NewSubagentManager(cfg SubagentConfig) *SubagentManager {
@@ -216,8 +221,9 @@ func NewSubagentManager(cfg SubagentConfig) *SubagentManager {
 		jobNotify:  cfg.JobNotify,
 		permission: cfg.Permission,
 		compactor:  cfg.Compactor,
-		tuner:      cfg.Tuner,
-		sem:        make(chan struct{}, defaultMaxConcurrent),
+		tuner:           cfg.Tuner,
+		parentSessionID: cfg.ParentSessionID,
+		sem:             make(chan struct{}, defaultMaxConcurrent),
 	}
 }
 
@@ -536,6 +542,12 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	child.System = sm.parentSys
 	child.MaxSteps = req.MaxSteps
 	child.WorkDir = req.WorkingDir
+	// 出站会话头继承（2026-12-10）：子代理的 LLM 请求也带同一个 x-session-id，
+	// 网关才可能把它和主代理的请求钉到同一上游账号。子代理共享主会话的前缀
+	// （system + 前缀段），换号同样会命中率断崖。
+	if sm.parentSessionID != nil {
+		child.SessionIDFn = sm.parentSessionID
+	}
 	// 权限门禁继承（GAP-S2）：与主代理共用同一 gate 实例——模式运行时可变、
 	// 子代理里的确认与主代理共用 askMu 串行化（TUI 单槽不覆盖弹窗）。
 	child.Permission = sm.permission

@@ -823,6 +823,16 @@ func main() {
 	// 正确的禁用点在下方的 skm.SetDisabledFromList（技能加载后、渲染前）。
 	// agent 实例先声明后赋值（builtins.All 的插件热重载回调需要引用它）
 	a := agent.New(client, pm)
+	// 出站会话头（x-session-id）：网关（璇玑）据此做账号亲和，同一会话的连续
+	// 请求才会打到同一上游实例——否则 codebuddy 十账号轮转下，前缀缓存按实例
+	// 隔离，命中率会在 99% ↔ 45% 之间锯齿，单次成本差 20 倍。
+	// 用函数而非静态字段：TUI 里 /session 切换、/fork 分叉会改 *sessionID。
+	a.SessionIDFn = func() string {
+		if sessionID == nil {
+			return ""
+		}
+		return *sessionID
+	}
 	// 权限门禁（GAP-S2）：默认 auto（现行为零破坏），config.json permission_mode
 	// opt-in。主代理与子代理共用同一实例（进程级策略，/permission 运行时可切）。
 	permGate := agent.NewPermissionGate(agent.PermAuto)
@@ -1145,6 +1155,9 @@ func main() {
 		// ContextWindow/Reserve/Keep 策略，统计状态在每次 Compact 调用内局部计算。
 		Compactor: a.Compactor,
 		Tuner:     a.Tuner,
+		// 子代理的出站请求沿用主会话 id（x-session-id）：网关按会话做账号亲和，
+		// 子代理与主代理共享前缀，换号同样命中率断崖。
+		ParentSessionID: func() string { return a.SessionIDForOutbound() },
 		JobNotify: func(note string) {
 			// 复用 Jobs.DrainDone() 已挂进主循环(loop.go:655)的完成通知通道：
 			// Start 一个瞬时即完的任务，DrainDone 会把 note 注入主对话。

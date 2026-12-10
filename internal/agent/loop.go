@@ -132,7 +132,17 @@ type Agent struct {
 	// 钩子无法从 Server 的全局状态里判断「这次工具调用属于哪个会话」，
 	// 只能由每个 Agent 实例携带自己的归属 id，随 HookContext.SessionID 传下去。
 	ConvID     string
-	MaxSteps   int          // 最大循环步数（默认 maxStepsDefault=60）
+	// SessionUUID 本地会话文件 id（一份会话内恒定）。
+	// 与 ConvID 的区别：ConvID 只在 Web 入口赋值且是 WebUI 内部会话 id；
+	// SessionUUID 是所有入口都有的、落盘文件名用的那个 id。
+	// 出站请求以它为 x-session-id（见 session_ctx.go）——网关据此做账号亲和，
+	// 同一会话的连续请求才会打到同一上游实例，前缀缓存才可能命中。
+	SessionUUID string
+	// SessionIDFn 动态取当前会话 id（优先于 SessionUUID）。
+	// 为什么需要函数：TUI 里 /session 切换、/fork 分叉会把 *sessionID 改掉，
+	// 静态字段跟不上；WebUI 用不上（ConvID 天然按会话隔离），留 nil 即可。
+	SessionIDFn func() string
+	MaxSteps    int          // 最大循环步数（默认 maxStepsDefault=60）
 	VerboseLog func(string) // 可选日志回调
 	Compactor  *Compactor   // 会话压缩器（nil = 不压缩）
 	Hooks      *Hooks       // 挂载点（nil = 无钩子）
@@ -649,6 +659,10 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	// 历史与最终回复从 a.Initial 读（调用方在 Run 结束后追加），无需在此重复记录。
 	a.SetCurrentTask(task)
 	abortCtx, abortCancel := stdctx.WithCancel(stdctx.Background())
+	// 会话 id 随 ctx 传到 LLM 层，最终作为 x-session-id 发给网关（见 session_ctx.go）。
+	// 用 ctx 而不是 Agent/OpenAI 字段：WebUI 多会话共享同一个 *llm.OpenAI 实例，
+	// 挂在客户端结构体上的会话 id 会被别的会话覆盖。
+	abortCtx = WithSessionID(abortCtx, a.SessionIDForOutbound())
 	a.setRunCancel(abortCtx, abortCancel)
 	defer a.setRunCancel(nil, nil)
 	if a.Tuner != nil {
