@@ -50,15 +50,64 @@ func projectKeyword(s Skill) string {
 }
 
 // projectSkillAllowed 项目技能是否允许注入：当前项目匹配，或任务文本提到了它。
+//
+// 注意：比较**两边都 slug 化**（小写、非字母数字转 '-'）。
+// 项目技能名由目录名 slug 化而来（agent.sanitizeSkillSlug：/data/codes/My_Project
+// → project-my-project），而 CurrentProject 直接是 filepath.Base(wd) 原名
+// （"My_Project"、"HMEM-Go"）。此前用 EqualFold 直接比，含下划线/大写的目录
+// 永远匹配不上自己项目的技能 → 本项目记忆被当成「别的项目」丢掉。
 func projectSkillAllowed(s Skill, currentProject, taskLower string) bool {
+	if projectSkillMatchesCurrent(s, currentProject) {
+		return true
+	}
 	kw := projectKeyword(s)
 	if kw == "" {
 		return true // 名字只有前缀没法判定，保守放行
 	}
-	if currentProject != "" && strings.EqualFold(kw, currentProject) {
+	if taskLower == "" {
+		return false
+	}
+	if strings.Contains(taskLower, strings.ToLower(kw)) {
 		return true
 	}
-	return taskLower != "" && strings.Contains(taskLower, strings.ToLower(kw))
+	// 任务里写的是原始目录名（"帮我改下 My_Project"）而技能名是 slug 形式
+	// （project-my-project）：把任务文本也 slug 化后比一次。
+	return strings.Contains(slugOf(taskLower), strings.ToLower(kw))
+}
+
+// projectSkillMatchesCurrent 报告某项目技能是否就是**当前项目**的技能
+// （名字只有前缀、无从判定时返回 false——那属于「不确定」，不算「确定是我」）。
+func projectSkillMatchesCurrent(s Skill, currentProject string) bool {
+	kw := projectKeyword(s)
+	if kw == "" || currentProject == "" {
+		return false
+	}
+	return strings.EqualFold(kw, slugOf(currentProject))
+}
+
+// slugOf 把目录名转成技能名片段（小写，非字母数字转连字符），
+// 与 agent.sanitizeSkillSlug 保持同一规则——那边生成 project-<slug>，
+// 这边用它把 CurrentProject 归一化后比较。skills 包不能反向 import agent，
+// 故在此保留一份同规则实现（改动时两边要同步）。
+func slugOf(s string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+			continue
+		}
+		if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return strings.ToLower(strings.TrimSpace(s))
+	}
+	return out
 }
 
 const defaultMaxInjectedSkills = 8
@@ -86,8 +135,18 @@ func (s *Skill) scoreParts(taskLower string, taskTokens map[string]bool) (strong
 	if name != "" {
 		if strings.Contains(taskLower, name) {
 			strong += 6
-		} else if nameTokens := tokenize(name); overlapCount(nameTokens, taskTokens) >= len(nameTokens)*2/3 && len(nameTokens) > 0 {
-			// 名字的 token 大部分都在任务里（处理「名字是 project-xxx、任务写 xxx」之类）
+		} else if nameTokens := tokenize(name); len(nameTokens) > 1 &&
+			overlapCount(nameTokens, taskTokens)*3 >= len(nameTokens)*2 {
+			// 名字的 token 大部分都在任务里（处理「名字是 project-xxx、任务写 xxx」之类）。
+			//
+			// 两个必需条件，缺一个就会误判：
+			//   len(nameTokens) > 1 —— 单 token 名字（database/game/memory/handoff…）
+			//     没有任何可比较的结构，只能整词命中；此前用 `n*2/3` 计算阈值，
+			//     n=1 时整数除法得 0，条件退化成 `0 >= 0` 恒真 → 这类技能在**任何**
+			//     任务上都白拿 +3 分，把 top-N 名额全部吃掉（2026-12-10 实测：
+			//     问「技能是否按项目过滤」时 database/Game/joplin/memory/unslop/ohmygame
+			//     全部挤进注入列表，真正相关的反而落到「另有 N 个未列出」）。
+			//   阈值用乘法表达 —— `ov*3 >= n*2` 等价于「≥2/3 命中」且不会被整除截断。
 			strong += 3
 		}
 	}
@@ -191,16 +250,27 @@ func (m *Manager) Relevant(task string, opt RelevanceOptions) ([]Skill, int) {
 	}
 	var cands []scored
 	for _, s := range rest {
-		n := s.Score(taskLower, tokens)
-		if isProjectSkill(s) && !projectSkillAllowed(s, opt.CurrentProject, taskLower) {
+		strong, desc := s.scoreParts(taskLower, tokens)
+		mine := isProjectSkill(s) && projectSkillMatchesCurrent(s, opt.CurrentProject)
+		if isProjectSkill(s) && !mine && !projectSkillAllowed(s, opt.CurrentProject, taskLower) {
 			// 别的项目的项目技能：描述泛词不可信，只认强信号（名字/触发词/分类）
-			if strong, _ := s.scoreParts(taskLower, tokens); strong == 0 {
+			if strong == 0 {
 				continue
 			}
 		}
-		if n > 0 {
-			cands = append(cands, scored{s: s, n: n})
+		// 入选门槛（2026-12-10 收紧）：光「命中一个泛字」不算相关。
+		// 描述弱信号是按重叠率归一化的 0~3 分，中文任务里「需要/任务/使用」这类
+		// 词几乎无处不在，任何技能都能蹭到 1 分——这些条目一旦占满 top-N，
+		// 就把真正相关的挤到「另有 N 个未列出」。要求：强信号命中，或弱信号
+		// 至少 2 分（≈ 描述里 1/3 以上的词命中）。
+		//
+		// **当前项目**的项目技能是唯一例外：它就是「你正在干活的这个仓库」的笔记
+		// （构建/发布/约定），对其中任何任务都算背景知识，不该因为任务文本没提到
+		// 项目名而被挡掉。它按低分排在真正的强命中之后，只占一个名额。
+		if !mine && strong == 0 && desc < 2 {
+			continue
 		}
+		cands = append(cands, scored{s: s, n: strong + desc})
 	}
 	sort.SliceStable(cands, func(i, j int) bool {
 		if cands[i].n != cands[j].n {
