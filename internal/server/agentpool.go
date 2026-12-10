@@ -51,6 +51,9 @@ func (p *agentPool) forConv(convID string) *agent.Agent {
 	// 得知「这次事件属于哪个会话」。不设这一项，多会话并发时事件会带错 id，
 	// 前端就把 A 的输出渲染进 B 的窗口（2026-11-14 用户实测问题）。
 	a.ConvID = convID
+	// 出站会话头（x-session-id）用同一个 id：WebUI 的会话 id 就是聊天窗口那个，
+	// 跨轮恒定，网关据此把同一窗口的请求钉到同一上游实例。
+	a.SessionUUID = convID
 	p.byConv[convID] = a
 	return a
 }

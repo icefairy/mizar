@@ -152,6 +152,21 @@ func (o *OpenAI) applyUA(req *http.Request) {
 	req.Header.Set("User-Agent", o.displayUserAgent())
 }
 
+// applySessionHeader 把会话 id 写进出站请求（网关据此做账号亲和 / 前缀缓存粘性）。
+//
+// 会话 id 从 ctx 读取（见 agent.WithSessionID），不放在 OpenAI 结构体上：
+// WebUI 多会话并发共享同一个 *llm.OpenAI 实例，结构体字段会被别的会话覆盖。
+// ctx 没有会话 id（插件直连、旁路摘要等）时不发头，网关回退内容派生，行为不变。
+//
+// 头名与网关识别列表（x-conversation-id / x-session-id / x-session-affinity /
+// session-id / session_id）中的 x-session-id 对齐。用自定义头而非改 body：
+// body 里没有标准的会话字段，加字段会改变请求字节、反而破坏前缀缓存。
+func applySessionHeader(ctx context.Context, req *http.Request) {
+	if id := agent.SessionIDFromContext(ctx); id != "" {
+		req.Header.Set("X-Session-Id", id)
+	}
+}
+
 // applyParams 把运行时参数应用到请求（nil 字段不覆盖，保持默认）。
 func (o *OpenAI) applyParams(r *chatReq) {
 	if o.Params == nil {
@@ -864,6 +879,7 @@ func (c *OpenAI) ChatWithToolsCtx(ctx context.Context, messages []agent.Message,
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	c.applyUA(httpReq)
+	applySessionHeader(ctx, httpReq)
 	if c.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
@@ -1051,6 +1067,7 @@ func (o *OpenAI) streamCoreCtx(ctx context.Context, req *chatReq, wrapReply bool
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		o.applyUA(httpReq)
+		applySessionHeader(ctx, httpReq)
 		if o.APIKey != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+o.APIKey)
 		}
