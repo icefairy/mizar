@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.22</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.23</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -160,8 +160,11 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v0.8.22 · 后台复盘只在整轮结束后整理 + 压缩超限自愈 + 流式节流</h3>
-          <p><strong>后台复盘不抢跑</strong>：自动沉淀技能/记忆的判定此前挂在「工具步尾部」——一次提问几十个工具步，轮次计数器被当步数用，几步就攒满阈值，新一轮刚开跑就弹「已沉淀 技能 xxx」。现在整段搬到 <code>Run</code> 的 <code>defer</code>：<strong>每轮恰好判定一次，只在一轮真正收尾后动手</strong>；出错/被中止的轮次不复盘；轻提示带 <code>convID</code>，多会话不再串台。</p>
+          <h3>v0.8.23 · 缓存命中率从 45% 拉回 99%（复盘时机 + 会话亲和 + 提示分层）</h3>
+          <p><strong>三个独立原因叠加</strong>：一条 22 万 token 的长会话，命中率在 <strong>99% ↔ 45%</strong> 之间锯齿，单次成本差 20 倍（0.003 元 ↔ 0.064 元）。</p>
+          <p><strong>① 复盘不抢跑</strong>：判定原本挂在「工具步尾部」，而它第一件事是 <code>turnsSinceLastReview++</code> —— 轮次计数器被当成步数用，几步就攒满阈值，于是新一轮刚开跑就弹「已沉淀 技能 xxx」。现在整段搬到 <code>Run</code> 的 <code>defer</code>：每轮恰好判定一次、只在一轮真正收尾后动手。</p>
+          <p><strong>② 会话粘性（x-session-id）</strong>：网关侧 codebuddy 十账号按权重轮询，同一会话的连续请求落到不同账号，而上游前缀缓存<strong>按实例隔离</strong> → 换号即全部 miss。现在出站请求带本地会话 id（走 ctx 传递，多会话共享 <code>*llm.OpenAI</code> 也不串台），网关据此把同一会话钉到同一账号；配套网关侧会话→账号软亲和表（LRU + TTL，账号坏了自动漂移）。</p>
+          <p><strong>③ 提示分层</strong>：工具清单/技能索引/插件说明原本拼在 <strong>system</strong> 里，一变（插件热加载、<code>tool_search</code> 加载工具、技能沉淀）就把整条 system 连同其后<strong>全部历史</strong>的前缀作废。现在拆成 <code>VolatilePrompt()</code>，作为一条 <strong>user</strong> 消息追加在本轮 turn 之后 —— 刻意不用 system 角色，因为网关为兼容「system 只能出现一次」的严格上游会把所有 system 合并回首位。实测 system 从 26685 字符降到 <strong>7524（-72%）</strong>。</p>
           <p><strong>压缩超限自愈</strong>：自动压缩不再裸发全量——撞 400 时从上游错误体解析<strong>真实上下文上限</strong>（<code>&gt; N maximum</code>），按「上限 × 80%」一次截断重试，与本地虚高的 <code>context_window</code> 彻底解耦。本地标 1M、网关实际 100k 也能压成功。</p>
           <p><strong>WebUI 流式节流</strong>：此前每个 stream token 都把整段文本重跑 <code>md()</code> + 重建 DOM，成本 O(n²)，长回复标签页 CPU 飙到 50%+。<code>innerHTML</code> 赋值 <strong>401 → 6 次（-98.5%）</strong>，64K 字解析 823ms → 92ms，后端零改动。</p>
           <p><strong>历史 tool_call 自愈</strong>：被截断的非法 <code>arguments</code> 在编码层自愈（孤儿工具结果降级为文本），续接不再被上游 <code>must be valid JSON</code> 拒成 400；裸字符串参数放行，不误杀插件工具。</p>
@@ -282,7 +285,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.22/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.23/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64

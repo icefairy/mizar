@@ -1,3 +1,75 @@
+## [v0.8.23] — 2026-12-10 缓存命中三重修复（复盘时机 + 会话亲和 + 提示分层）
+
+一条 22 万 token 的长会话，命中率在 **99% ↔ 45%** 之间来回锯齿，单次成本差 20 倍
+（0.003 元 ↔ 0.064 元）。查下来是三个独立原因叠加，本版逐个修掉。
+
+### 一、后台复盘改到「整轮结束」才判定
+
+- **问题**：WebUI 里新一轮刚跑几步就弹「🧠 已沉淀 技能 project-xxx」，用户质问
+  「之前不是约定一轮结束才整理吗」。日志印证 `[bg-review] 已沉淀` 出现在某轮第 6 个
+  工具步，而那一轮还要再跑十几步。
+- **根因**：判定挂在主循环的「工具步尾部」（每执行完一次工具调用就 `Advance` 一次），
+  而 `Advance` 第一件事是 `turnsSinceLastReview++` —— **轮次计数器被当成步数用**。
+  一次提问几十个工具步，几步就攒满阈值。
+- **修复**：判定整段搬到 `Run` 的 `defer`。无论从哪条路径退出（reply / respond / 终止型
+  工具），**每轮恰好判定一次**；出错/被中止的轮次不复盘。循环内只留 `OnToolIteration()`
+  计数推进。顺带修通知串台：`OnReview`/`registerUINotice` 增加 `convID`，WebUI 不再用
+  进程级 `RunConv()`（多会话并发时它指向最后开跑的那个会话）。
+
+### 二、出站请求带 `x-session-id`（网关据此做账号亲和）
+
+- **问题**：网关侧 codebuddy 十个账号按权重轮询，同一会话的连续请求落到不同账号，
+  而上游 prompt 前缀缓存**按实例隔离** → 换号即全部 miss。`request_log` 实证：掉到 45%
+  的那几次 `prompt_cache_hit_tokens` 恒等于 51712 / 84480 / 0（整齐的 cache block 水位），
+  说明请求被打到了另一个实例。
+- **网关侧的派生路径有硬伤**：拿不到客户端会话头时回退「system 内容 + 第一条 user 内容」
+  派生成 UUID：① system 会随技能沉淀/插件热加载/模式开关重建 → 派生 id 漂移；
+  ② WebUI 多会话共享同一份 system，首条 user 相同时会撞出同一个 id。
+- **修复**：主动带本地会话 id。`internal/agent/session_ctx.go` 提供
+  `WithSessionID`/`SessionIDFromContext`/`SessionIDForOutbound`（优先级
+  `SessionIDFn` → `SessionUUID` → `ConvID`）；`Run` 把它挂到 `abortCtx` 上，
+  `openai.go` 的 `applySessionHeader(ctx, req)` 写 `X-Session-Id`（流式与非流式两个
+  agent 循环路径都接）。**用 ctx 而不是 OpenAI 结构体字段**：WebUI 多会话共享同一个
+  `*llm.OpenAI` 实例，字段会被别的会话覆盖。子代理继承 `ParentSessionID`（共享前缀，
+  换号同样断崖）。插件直连 / 旁路摘要不带头，行为不变。
+
+### 三、工具/技能清单从 system 挪到 volatile 层（user 角色）
+
+- **问题**：`SystemPrompt()` 原来是 stable + context + **volatile** 三段拼一条，
+  volatile 含工具清单、工具索引、技能索引/正文、插件与宿主函数说明。这些会随
+  「插件热加载、`tool_search` 加载延迟工具、技能沉淀」变化 —— 一变就把整条 system
+  连同其后**全部历史**的前缀缓存一起作废。
+- **修复**：新增 `Agent.VolatilePrompt()`，`SystemPrompt()` 只留 stable + context +
+  回复格式段（会话内字节级稳定）；volatile 由 `Run` 作为一条 `KindVolatile` 的
+  **user** 消息追加在本轮 turn 之后。
+- **为什么必须是 user 而不是第二条 system**：网关为兼容「system 只能出现一次」的严格
+  上游（vLLM 等）会把所有 `role=system` 合并回首位 —— 那样挪出来等于没挪。
+- **为什么放 turn 之后不是之前**：放之前会挤掉 turn 在历史里的位置，下一轮前缀在
+  历史末尾就断了；放之后前缀可一直覆盖到整条 turn。
+- **量化**：真实二进制抓上游请求确认，system 从约 26685 字符降到 **7524**（-72%），
+  且全流**恰好一条 system 在首位**；工具清单 19161 字符落在最后一条 user 里。
+
+### 网关侧配套（璇玑 restore-codebuddy 分支，已部署）
+
+- 新增 `internal/provider/codebuddy/affinity.go`：会话→账号软亲和表
+  （LRU 20000 + TTL 30min），`PickAccountForSession` 命中且账号可用就复用，
+  否则轮询并改写映射；失败路径（连接错误 / 401 / 429 / 5xx / 11128 禁用）统一
+  drop 会话绑定，`markCooldownFor` 额外 `dropAccount` 清掉所有指向该账号的会话。
+  `ForwardOptions.ConversationID` 真正接进选号（此前只写进上游头，选号没看它）。
+- **部署后实测**（同一条 22.8 万 token 会话）：连续 6 次命中率 99.7%~99.9%，
+  单次成本 0.005 元（此前 45% / 0.06 元）。
+
+### 测试
+
+- 新增 `bg_review_turn_end_test.go`（5 工具步 + reply，断言复盘只发起 **1** 次而非 6 次；
+  出错不触发）、`session_ctx_test.go`（优先级 / 动态取值）、
+  `session_header_test.go`（流式带头 / 换会话换头 / 无 id 不带头 + 非流式）、
+  `volatile_prompt_test.go`（volatile 不在 system、必须是 user 角色 + 在 turn 之后 +
+  全流仅一条 system 在首位、非压缩切点、工具变化后 system 逐字节不变）。
+- 修正 5 个按旧结构断言的用例（hooks / message_time / skill_relevant / tool_index / helpers）、
+  2 个按旧语义断言的 `review_signals` 用例（技能阈值实际为轮次阈值 3 倍、下限 8）。
+- `go test ./...` 全绿；真二进制端到端验证 `-session xxx` 时网关收到 `x-session-id="xxx"`。
+
 ## [v0.8.22] — 2026-12-10 后台复盘改回「整轮结束才整理」
 
 - **问题**：WebUI 里新开一轮刚跑几步，右下角就弹「🧠 已沉淀 技能 project-xxx」，用户质问
