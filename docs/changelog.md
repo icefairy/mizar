@@ -80,6 +80,66 @@ mizar 只负责「把会话 id 送出去」，真正把同一会话钉到同一�
 - `go test ./...` 全绿（mizar 与璇玑两侧）；真二进制端到端验证 `-session xxx` 时网关收到
   `x-session-id="xxx"`；抓上游请求确认 system 只剩 1 条且 7524 字符。
 
+## [未发布] — 2026-12-10 技能相关性注入：堵住无关技能霸占 top-N
+
+上一版（v0.8.23）修的是「重载路径退回全量索引」，那只是两条渲染路径不一致。
+继续对着生产技能库（33 条，其中 16 条 `project-*`）验证，发现**打分本身**还有三处
+漏水——即使走的是正确的那条路径，注入列表里依然大半是无关技能。
+
+### 一、单 token 技能名在任何任务上都白拿 +3 分
+
+- **症状**：问「技能是否按当前项目过滤」，注入列表里是
+  `Game / database / joplin / memory / ohmygame / unslop`——6 条全都跟这个任务无关，
+  真正相关的被挤到「另有 24 个未列出」。用户看到的就是「怎么把不相关的技能都带上了」。
+- **根因**：名字 token 重叠判定写成 `overlapCount(...) >= len(nameTokens)*2/3`。
+  `len == 1` 时 Go 整数除法 `1*2/3 == 0`，条件退化成 `0 >= 0` **恒真**。
+  于是所有**单词名**技能（database/game/memory/handoff/joplin/unslop…）对任何
+  中文任务都自动 +3 分——正好是这项技能库里占比最大的一类。
+- **修复**：阈值改乘法表达 `ov*3 >= n*2`（等价「≥2/3 命中」且不被整除截断），
+  并要求 `len(nameTokens) > 1`——单 token 名字没有可比较的结构，只能整词命中。
+
+### 二、只靠描述泛词蹭到 1 分的技能也入选
+
+- **症状**：`joplin`、`cbh-windows-sync`、`pushplus-wechat-push` 这类完全不沾边的技能
+  出现在中文任务里。
+- **根因**：描述重叠分按重叠率归一化到 0~3，而「项目/需要/使用/的」这类词在任何中文
+  任务里都有，任何技能都能稳定蹭到 1 分。入选门槛是 `n > 0`，1 分也进。
+- **修复**：门槛提到 `strong > 0 || desc >= 2`。**例外**：`project-<当前目录>` 的那个
+  技能始终保留——它就是你正在干活的这个仓库的构建/发布/约定笔记，对其中任何任务都算
+  背景知识；它分数低，自然排在真正的强命中之后。
+
+### 三、当前项目名没 slug 化，含下划线/大写的目录认不出自己
+
+- **根因**：技能名由目录名 slug 而来（`agent.sanitizeSkillSlug`：
+  `/data/codes/My_Project` → `project-my-project`），而 `CurrentProject` 是
+  `filepath.Base(wd)` 原名（`My_Project`）。`EqualFold` 直接比永远不等 →
+  本项目记忆被当成「别的项目」而丢掉（反向漏水）。
+- **修复**：新增 `skills.slugOf`（与 `agent.sanitizeSkillSlug` 同规则）双向归一化；
+  任务文本里写原始目录名（「帮我改下 My_Project」）也能召回自己的项目技能。
+
+### 生产数据验证
+
+| 任务（`CurrentProject=mizar`） | 修前注入 | 修后注入 |
+|---|---|---|
+| 「技能是否按当前项目过滤」 | 8 条：`Game database joplin memory ohmygame unslop` **+ 2 常驻** | 3 条：2 常驻 + `project-mizar` |
+| 「帮我写一首关于春天的诗」 | 8 条：`Game database joplin memory ohmygame unslop` + 2 常驻 | 3 条：2 常驻 + `project-mizar` |
+| 「帮我看看 hmem-go 的部署脚本」 | 8 条：`hmem-go 四条` + `Game database` + 2 常驻 | 7 条：`hmem-go 四条` + `project-mizar` + 2 常驻 |
+
+（8 是 `MaxSkills` 默认上限——修前每个任务都被 6 条无关技能塞满，这 6 条在
+三种完全不同的任务里**一模一样**，因为它们拿的是「名字 token 恒真」白送的分。）
+
+其它 15 个项目的 `project-*` 全程一个都不出现。
+
+### 顺带修
+
+`~/.mizar/skills/project-mizar/SKILL.md` 的 frontmatter 缺闭合 `---`，
+`LoadAll` 一直报 `unterminated frontmatter`——**本项目的主力技能其实一直没加载**。
+已补齐（这也解释了为什么之前 mizar 会话里从没见过这条技能）。
+
+新增 `internal/skills/relevance_filter_test.go` 六个用例锁定上述不变量
+（单 token 不刷分 / 多 token 仍召回 / 弱信号不入选 / 当前项目技能始终在 /
+下划线大写目录名命中 / slugOf 规则）。
+
 ## [v0.8.22] — 2026-12-10 后台复盘改回「整轮结束才整理」
 
 - **问题**：WebUI 里新开一轮刚跑几步，右下角就弹「🧠 已沉淀 技能 project-xxx」，用户质问
