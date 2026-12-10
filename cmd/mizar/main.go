@@ -1216,7 +1216,7 @@ func main() {
 			// 否则新沉淀的项目技能要等下次启动才进系统提示（本该「下次聊到就恢复」
 			// 的语义就断了）。重载后重建技能提示段并失效提示缓存。
 			skm.LoadAll()
-			a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode())
+			a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode(), skOpt)
 			a.ReloadTools()
 			// 推 UI 轻提示（TUI 状态栏 toast / WebUI 通知）；仅在有写入时才走到这里。
 			// 带 convID：多会话并发时提示只落到触发复盘的那个会话。
@@ -1626,7 +1626,7 @@ func main() {
 				stats.SetDisabled(name, true)
 				skm.SetDisabledFromList(stats.DisabledNames())
 				builtins.SetDisabledSkills(stats.DisabledNames())
-				a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode())
+				a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode(), skOpt)
 				a.ReloadTools() // 让系统提示重建（技能索引段变化）
 				return fmt.Sprintf("✓ 已禁用技能 %s（不再注入系统提示，skill 工具也拒读；/skills enable %s 可恢复）", name, name), nil
 			case "enable", "on":
@@ -1638,7 +1638,7 @@ func main() {
 				skm.SetDisabledFromList(stats.DisabledNames())
 				builtins.SetDisabledSkills(stats.DisabledNames())
 				skm.LoadAll() // 重新加载磁盘技能（可能之前根本没加载到内存）
-				a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode())
+				a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode(), skOpt)
 				a.ReloadTools()
 				return fmt.Sprintf("✓ 已启用技能 %s", name), nil
 			default:
@@ -2327,7 +2327,7 @@ func main() {
 					return "", err
 				}
 				cfg.SkillInjectMode = v
-				a.SkillsPrompt = renderSkillsPrompt(skm, v)
+				a.SkillsPrompt = renderSkillsPrompt(skm, v, skOpt)
 				a.ReloadTools()
 				return "技能注入模式已设为 " + v, nil
 			},
@@ -3514,11 +3514,17 @@ func persistMCPServers(servers []engine.MCPServerConf) (string, error) {
 }
 
 // renderSkillsPrompt 按当前注入模式（index/full）重新渲染技能提示段。
-func renderSkillsPrompt(skm *skills.Manager, mode string) string {
+//
+// index 模式必须与启动路径（main 里 RenderRelevant("", skOpt)）渲染同一段：
+// 旧实现这里回的是 RenderIndex() —— 全部技能索引、不过 CurrentProject 过滤，
+// 14005 字符 vs 762 字符（18.4 倍），且把 15 个「其它项目」的 project-* 技能
+// 也塞进来（正是 2026-11-16 修过的「模型误认工作目录」bug）。
+// 任一次技能沉淀 / 禁用启用 / 切模式都会走到这里，于是整段提示一秒变大。
+func renderSkillsPrompt(skm *skills.Manager, mode string, opt skills.RelevanceOptions) string {
 	if mode == "full" {
 		return skm.RenderAll()
 	}
-	return skm.RenderIndex()
+	return skm.RenderRelevant("", opt)
 }
 
 // cfgSkillMode 返回技能注入模式（默认 index，缓存友好；仅显式 full 才全量正文）。
