@@ -49,19 +49,11 @@
 - **量化**：真实二进制抓上游请求确认，system 从约 26685 字符降到 **7524**（-72%），
   且全流**恰好一条 system 在首位**；工具清单 19161 字符落在最后一条 user 里。
 
-### 网关侧配套（璇玑 **main 分支**，已部署 211）
+### 网关侧配套（璇玑）
 
 mizar 只负责「把会话 id 送出去」，真正把同一会话钉到同一目标的是网关侧。
-按部署环境分两条路径实现：
 
-- **本机 NAS（`restore-codebuddy` 分支）**：`internal/provider/codebuddy/affinity.go`
-  做会话→**账号**软亲和（LRU 20000 + TTL 30min）。`PickAccountForSession` 命中且
-  账号可用就复用，否则轮询并改写；失败路径（连接错误 / 401 / 429 / 5xx / 11128
-  禁用）统一 drop 会话绑定，`markCooldownFor` 额外 `dropAccount` 清掉所有指向该
-  账号的会话。`ForwardOptions.ConversationID` 真正接进选号（此前只写进上游头，
-  选号没看它）。
-- **211 服务器（`main` 分支，不含厂商账号池）**：
-  `internal/proxy/session_affinity.go` 做会话→**上游**软粘性（LRU 20000 + TTL 30min）。
+- `internal/proxy/session_affinity.go` 做会话→**上游**软粘性（LRU 20000 + TTL 30min）。
   `selectCandidates` 末尾原本会对「同 tier + 同有效权重 + 同折扣」的一组上游做
   随机打乱（为避免流量倾斜刻意加的），代价正是同一会话相邻两轮落到不同上游。
   现在**在随机打乱之后**把上次用过的上游提到「它所在 tier 组的组首」——
@@ -71,9 +63,6 @@ mizar 只负责「把会话 id 送出去」，真正把同一会话钉到同一�
   成功即绑定；可重试失败 drop；`markCooldown` 与欠费标记额外 `dropUpstream`。
   `sessionAffinityKey` 只认客户端**显式携带**的会话头（复用 `opencodeSessionHeaders`
   那套口径），不带头返回空串 = 不启用亲和，行为与升级前完全一致。
-- 为什么不统一：`main` 分支已整体移除厂商账号池体系（`internal/provider/**`、
-  `vendor_accounts` 表），211 上该表也是 0 行。两条路径的目标一致（保住上游前缀
-  缓存），落点不同（账号 vs 上游）。
 - **部署后实测**（同一条 22.8 万 token 会话）：连续 6 次命中率 99.7%~99.9%，
   单次成本 0.005 元（此前 45% / 0.06 元）。
 
