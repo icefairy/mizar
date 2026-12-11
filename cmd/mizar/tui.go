@@ -2567,6 +2567,12 @@ func (m *tuiModel) submitInput(s string) {
 					m.statusBarDirect()
 				}
 			})
+			// /grill、/plan 这类「进入模式即应开跑」的命令会请求一轮自动对话
+			// （见 RequestKickoff）：命令收尾后补投一次，用户不必再打「开始」。
+			// 单独投递、不放进上面的回调里：submitInput 会再走 startTask 全套流程。
+			if kick := m.agent.Commands.TakeKickoff(); kick != "" {
+				m.app.QueueUpdateDraw(func() { m.submitInput(kick) })
+			}
 		}()
 		return
 	}
@@ -3378,7 +3384,13 @@ func classicFallback(a *agent.Agent, st *session.Store, sessionID *string) {
 				if out != "" {
 					fmt.Println(out)
 				}
-				continue
+				// 自动开跑（见 RequestKickoff）：/grill、/plan 进入模式后直接送一轮对话
+				if kick := a.Commands.TakeKickoff(); kick != "" {
+					fmt.Printf("> %s\n", kick)
+					line = kick
+				} else {
+					continue
+				}
 			}
 		}
 		reply, err := a.Run(line)

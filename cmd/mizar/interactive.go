@@ -238,7 +238,14 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 			if out != "" {
 				fmt.Println(out)
 			}
-			continue
+			// /grill、/plan 这类命令要求自动开跑（见 RequestKickoff）：把 kickoff
+			// 当作本轮用户输入继续往下走，用户不必再补一句「开始」。
+			kick := a.Commands.TakeKickoff()
+			if kick == "" {
+				continue
+			}
+			fmt.Printf("> %s\n", kick)
+			trimmed = kick
 		}
 
 		// 处理 @file: / @cmd: / @tool: 引用

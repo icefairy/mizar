@@ -39,6 +39,11 @@ type Command struct {
 type CommandRegistry struct {
 	mu       sync.RWMutex
 	commands map[string]Command
+
+	// kickoff 命令请求的「自动开跑」消息（见 RequestKickoff），
+	// 供各入口（TUI / 经典 REPL / WebUI）在命令执行完后立刻发起一轮对话。
+	kickoffMu sync.Mutex
+	kickoff   string
 }
 
 // NewCommandRegistry 创建命令注册表。
@@ -171,6 +176,30 @@ func (r *CommandRegistry) Ack(line string) string {
 		return c.Ack
 	}
 	return ""
+}
+
+// RequestKickoff 请求命令执行完后自动发起一轮对话（text 作为用户消息）。
+//
+// 用于「进入某模式后本应立即开始」的命令（/grill、/plan）：只切换状态的话，
+// 用户还得再打一句「开始」模型才动，白白多一步。各入口在 Dispatch 之后调用
+// TakeKickoff 取走并送进 Agent 循环（命令闭包不持有 UI，无法自己发起轮次）。
+func (r *CommandRegistry) RequestKickoff(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	r.kickoffMu.Lock()
+	r.kickoff = text
+	r.kickoffMu.Unlock()
+}
+
+// TakeKickoff 取出并清空待发起的自动开跑消息（空字符串=没有）。
+func (r *CommandRegistry) TakeKickoff() string {
+	r.kickoffMu.Lock()
+	defer r.kickoffMu.Unlock()
+	s := r.kickoff
+	r.kickoff = ""
+	return s
 }
 
 // Dispatch 解析并执行 "/name args" 行。非命令行返回 (false, "", nil)。

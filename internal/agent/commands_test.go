@@ -73,3 +73,42 @@ func TestDispatchAsyncPathLike(t *testing.T) {
 		t.Errorf("异步入口也应放行路径消息: %+v", res)
 	}
 }
+
+// RequestKickoff / TakeKickoff：命令可请求「执行完后自动发起一轮对话」，
+// 供 /grill、/plan 这类「进入模式即应开跑」的命令用；取走即清空（一次性）。
+func TestCommandKickoff(t *testing.T) {
+	r := NewCommandRegistry()
+	if got := r.TakeKickoff(); got != "" {
+		t.Fatalf("初始不该有待发起的 kickoff，got %q", got)
+	}
+	r.Register(Command{
+		Name: "grill",
+		Run: func(args string) (string, error) {
+			if args != "off" {
+				r.RequestKickoff("开始")
+			}
+			return "ok", nil
+		},
+	})
+	if _, _, err := r.Dispatch("/grill"); err != nil {
+		t.Fatalf("dispatch 失败: %v", err)
+	}
+	if got := r.TakeKickoff(); got != "开始" {
+		t.Fatalf("进入模式后应请求 kickoff，got %q", got)
+	}
+	if got := r.TakeKickoff(); got != "" {
+		t.Fatalf("kickoff 必须是一次性的（取走即清空），got %q", got)
+	}
+	// 退出/查询类调用不该触发自动开跑
+	if _, _, err := r.Dispatch("/grill off"); err != nil {
+		t.Fatalf("dispatch 失败: %v", err)
+	}
+	if got := r.TakeKickoff(); got != "" {
+		t.Fatalf("/grill off 不该请求 kickoff，got %q", got)
+	}
+	// 空白文本视为「不请求」，避免调用方误发空消息
+	r.RequestKickoff("   ")
+	if got := r.TakeKickoff(); got != "" {
+		t.Fatalf("空白 kickoff 应被忽略，got %q", got)
+	}
+}

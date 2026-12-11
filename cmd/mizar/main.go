@@ -2209,7 +2209,9 @@ func main() {
 				guidance = arg
 			}
 			a.PlanMode.Enter(guidance)
-			msg := "✓ 已进入计划模式。模型将先探索设计方案，再调用 exit_plan_mode 工具提交计划供你审批。"
+			// 进入即开跑：否则用户还得再打一句「开始」模型才开始探索方案（见 RequestKickoff）。
+			a.Commands.RequestKickoff(agent.PlanKickoff)
+			msg := "✓ 已进入计划模式（已自动开跑，无需再发「开始」）。模型将先探索设计方案，再调用 exit_plan_mode 工具提交计划供你审批。"
 			if guidance != "" {
 				msg += fmt.Sprintf("\n规划指引：%s", guidance)
 			}
@@ -2238,7 +2240,9 @@ func main() {
 				guidance = arg
 			}
 			a.GrillMode.Enter(guidance)
-			msg := "✓ 已进入拷问模式。模型会先复述理解，再用 ask_user_question 逐层追问（每轮最多 3 问，每题给编号选项，直接回数字即可）。"
+			// 进入即开跑：否则用户还得再打一句「开始」模型才开始追问（见 RequestKickoff）。
+			a.Commands.RequestKickoff(agent.GrillKickoff)
+			msg := "✓ 已进入拷问模式（已自动开跑，无需再发「开始」）。模型会先复述理解，再用 ask_user_question 逐层追问（每轮最多 3 问，每题给编号选项，直接回数字即可）。"
 			if guidance != "" {
 				msg += fmt.Sprintf("\n拷问重点：%s", guidance)
 			}
@@ -3438,9 +3442,13 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		},
 	})
 	// 内置 /mcp 命令：查看/管理 MCP server
+	// Timeout 必须覆盖 OAuth 授权的等待时长（默认 5 分钟），否则 TUI 的
+	// DispatchAsync 默认 5s 会先报「执行超时」，用户在浏览器里点完授权回来只看到超时。
 	a.Commands.Register(agent.Command{
 		Name:        "mcp",
 		Description: "MCP server 管理（/mcp list 列出现状 ｜ /mcp add <name> <url|command> [args...] [--oauth] ｜ /mcp auth <name> 走 OAuth 授权 ｜ /mcp unauth <name> 清 token ｜ /mcp remove <name> ｜ /mcp test <name> ｜ /mcp verify <name> ｜ /mcp reload）",
+		Timeout:     6 * time.Minute,
+		Ack:         "MCP 操作中…（/mcp auth 会打开浏览器等待授权回调，最长 5 分钟）",
 		Run:         runMCPCommand,
 	})
 	if !*noCompact {

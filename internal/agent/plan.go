@@ -106,6 +106,12 @@ func (p *PlanMode) SystemSection() string {
 
 const defaultPlanGuidance = "你正处于计划模式。请先探索和设计方案，通过 exit_plan_mode 提交完整的执行计划，等待用户审批后再开始执行。不要急于调用工具——先理解任务、列出关键决策点、评估风险，然后给出结构化的计划。"
 
+// PlanKickoff 是 /plan 进入模式后自动发给模型的那一轮用户消息
+// （见 CommandRegistry.RequestKickoff）：让模型立刻开始规划，用户不必再打「开始」。
+// 未说明规划目标时先问清楚，避免对着空气出一个方案。
+const PlanKickoff = "开始规划：如果我还未说明要规划什么，先问我要做什么；" +
+	"明确了目标就探索现状与备选方案，再用 exit_plan_mode 提交计划等我审批。"
+
 // IsModeExitArg 判断模式命令的参数是否表示「退出」。
 //
 // 用户对「怎么退出」的直觉写法不统一，实测会输入 exit / off / stop / quit / 退出 / 关闭

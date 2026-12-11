@@ -705,14 +705,27 @@ func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 	// @file: 引用展开（附件随消息一起发送 → 模型据此读文件/图片）
 	body.Message = expandFileRefs(body.Message)
 	if out, ok := s.dispatchWebCommand(body.Message, body.ConversationID); ok {
+		// /grill、/plan 这类「进入模式即应开跑」的命令会请求一轮自动对话
+		// （见 RequestKickoff）：命令输出照常落盘/回显，再以 kickoff 作为本轮
+		// 用户消息继续往下跑，用户不必再补一句「开始」。
+		kick := s.agent.Commands.TakeKickoff()
 		if body.ConversationID != "" {
 			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message,
 				Attachments: atts})
 			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "assistant", Content: out})
 			s.web.store.setMode(body.ConversationID, "chat")
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"reply": out, "command": true, "command_display": true})
-		return
+		if kick == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"reply": out, "command": true, "command_display": true})
+			return
+		}
+		// 命令输出用 notice 推送（本轮答复会被 kickoff 那一轮覆盖，不推就看不见模式提示）
+		if body.ConversationID != "" {
+			s.emit(map[string]any{"type": "event", "event": "notice",
+				"conversation_id": body.ConversationID, "text": out})
+		}
+		body.Message = kick
+		atts = nil
 	}
 	// 普通对话也记录归属会话，使流式事件带上 conversation_id（前端按会话过滤）
 	s.setRunConv(body.ConversationID)
@@ -968,8 +981,22 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	// 斜杠命令拦截：/compact、/list_plugins 等由命令注册表处理，不进入 Agent 循环。
 	if out, ok := s.dispatchWebCommand(body.Message, body.ConversationID); ok {
 		s.logf("web command: %s", truncateStr(body.Message, 80))
-		writeJSON(w, http.StatusOK, map[string]any{"reply": out, "command": true, "command_display": true})
-		return
+		// 自动开跑（见 RequestKickoff）：命令输出先用 notice 推出（本轮答复会被
+		// kickoff 那一轮覆盖），再以 kickoff 作为输入继续走下面的 Agent 循环。
+		kick := s.agent.Commands.TakeKickoff()
+		if kick == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"reply": out, "command": true, "command_display": true})
+			return
+		}
+		if body.ConversationID != "" {
+			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message,
+				Attachments: atts})
+			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "assistant", Content: out})
+			s.emit(map[string]any{"type": "event", "event": "notice",
+				"conversation_id": body.ConversationID, "text": out})
+		}
+		body.Message = kick
+		atts = nil
 	}
 	s.logf("web agent.run: %s", truncateStr(body.Message, 80))
 
