@@ -9,6 +9,12 @@ import (
 	"mizar/internal/plugins"
 )
 
+// OpenInBrowser 用系统默认浏览器打开 URL。
+// 供工具之外的内置命令（如 /mcp auth 的授权地址）复用同一套打开逻辑。
+func OpenInBrowser(u string) error {
+	return openInBrowser(u)
+}
+
 // toolOpenURL 用系统默认浏览器打开一个 URL。
 //
 // 为什么需要：遇到 OAuth 授权类场景（MCP server 401、命令行工具打印授权地址、

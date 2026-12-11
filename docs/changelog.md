@@ -1,3 +1,24 @@
+## [未发布] — 2026-12-11 MCP 客户端支持 OAuth 自动授权（auth: "oauth"）
+
+此前 `~/.mizar/mcp.json` 的 HTTP server 只能写死静态 `headers`，遇到 OAuth 保护的
+MCP server（如 ONES，access_token 24h 过期、无 client_credentials）就只能人工换
+token 再改配置，这也是当初不得不给这类 server 单独写一个插件的原因。
+
+- **新增 `auth: "oauth"`**：Mizar 自己走完标准流程——401 线索 → RFC 9728 资源元数据
+  （**按规范有序 fallback**：先 `{origin}/.well-known/oauth-protected-resource{path}`，
+  再裸路径）→ RFC 8414 授权服务器元数据 → 动态客户端注册 (DCR) → PKCE S256 授权
+  → 换 token → 落盘 `~/.mizar/mcp_oauth/<server>.json`(0600)。
+- **token 自动续期**：请求前距过期 60s 内主动 refresh；服务端 401 时刷新一次并重试该
+  请求；刷新失败会明确提示「执行 `/mcp auth <server>`」，不再让用户对着一句
+  「mcp rpc error」瞎猜。
+- **新命令**：`/mcp add <name> <url> --oauth`、`/mcp auth <name>`（浏览器授权一次）、
+  `/mcp unauth <name>`（清 token）；`/mcp list` 显示 OAuth 状态与剩余有效期。
+- **设计取舍**：交互式授权只由 `/mcp auth` 显式触发，**不放进 `mcp_call`**——否则一次
+  工具调用要挂着等用户去浏览器点几分钟。不引入第三方 OAuth 库，`go.mod` 不变。
+- **实测**：对 ONES（`http://172.16.11.7:30011/mcp`）端到端跑通发现 → DCR → PKCE
+  授权地址生成。该服务端 401 不返回 `resource_metadata` 且裸路径 404，正是靠规范的
+  有序 fallback 兜住，说明「缺 `resource_metadata`」不构成接入障碍。
+
 ## [v0.8.23] — 2026-12-10 缓存命中三重修复（复盘时机 + 会话亲和 + 提示分层）
 
 一条 22 万 token 的长会话，命中率在 **99% ↔ 45%** 之间来回锯齿，单次成本差 20 倍

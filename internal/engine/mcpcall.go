@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -31,6 +32,25 @@ type MCPServerConf struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	// Timeout 单次调用超时（秒），默认 30。
 	Timeout int `json:"timeout,omitempty"`
+	// Auth 鉴权方式，目前支持 "oauth"：自动发现 OAuth 配置、按需刷新 token。
+	// 留空表示不鉴权或只用静态 Headers（二选一，Auth 优先）。
+	Auth string `json:"auth,omitempty"`
+	// OAuth 鉴权的可选参数（client_id 等），一般留空由自动注册/上次授权决定。
+	OAuth *OAuthConf `json:"oauth,omitempty"`
+}
+
+// OAuthConf OAuth 鉴权的可选覆盖项。
+// 绝大多数 MCP server 支持动态客户端注册，留空即可；只有在服务端不支持 DCR
+// 或需要预分配凭据时才需要手工填 client_id。
+type OAuthConf struct {
+	ClientID     string   `json:"client_id,omitempty"`
+	ClientSecret string   `json:"client_secret,omitempty"`
+	Scopes       []string `json:"scopes,omitempty"`
+}
+
+// UseOAuth 判断该 server 是否走 OAuth 鉴权。
+func (s MCPServerConf) UseOAuth() bool {
+	return strings.EqualFold(strings.TrimSpace(s.Auth), "oauth")
 }
 
 // UnmarshalJSON 宽容解析单条 MCP 配置。手写配置时下面两种写法都很常见，
@@ -45,12 +65,15 @@ func (s *MCPServerConf) UnmarshalJSON(data []byte) error {
 		URL     string            `json:"url"`
 		Headers map[string]string `json:"headers"`
 		Timeout json.RawMessage   `json:"timeout"`
+		Auth    string            `json:"auth"`
+		OAuth   *OAuthConf        `json:"oauth"`
 	}
 	var a alias
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
 	}
 	s.Name, s.Command, s.URL, s.Headers = a.Name, a.Command, a.URL, a.Headers
+	s.Auth, s.OAuth = a.Auth, a.OAuth
 	s.Args, s.Timeout = nil, 0
 	if len(a.Args) > 0 && string(a.Args) != "null" {
 		var arr []string
@@ -305,6 +328,18 @@ func (r *MCPRegistry) get(name string, ctx context.Context) (*mcpClient, error) 
 		tr = mcp.NewHTTPTransportWithHeaders(conf.URL, r.timeout, conf.Headers)
 		if ht, ok := tr.(*mcp.HTTPTransport); ok {
 			ht.SetUserAgent(r.userAgent)
+			if conf.UseOAuth() {
+				ts, oerr := mcp.NewOAuthTokenSource(conf.Name)
+				if oerr != nil {
+					tr.Close()
+					if errors.Is(oerr, mcp.ErrOAuthNotAuthorized) {
+						return nil, fmt.Errorf("mcp_call: server %q 配置了 auth=oauth，但尚未完成授权。\n"+
+							"  请执行 /mcp auth %s（会在浏览器里完成授权一次，之后 token 自动续期）", conf.Name, conf.Name)
+					}
+					return nil, fmt.Errorf("mcp_call: server %q 读取 OAuth token 失败: %w", conf.Name, oerr)
+				}
+				ht.SetTokenSource(ts)
+			}
 		}
 	} else if conf.Command != "" {
 		cmdArgs := append([]string{}, conf.Args...)

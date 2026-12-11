@@ -37,6 +37,7 @@ import (
 	"mizar/internal/learninggraph"
 	"mizar/internal/llm"
 	"mizar/internal/lsp"
+	"mizar/internal/mcp"
 	"mizar/internal/memory"
 	"mizar/internal/plugins"
 	"mizar/internal/prompts"
@@ -152,13 +153,7 @@ func mcpListText(servers []engine.MCPServerConf, source string) string {
 	sb.WriteString(fmt.Sprintf("MCP servers：配置 %d 个（来源 %s）\n", len(servers), source))
 	if len(servers) == 0 {
 		sb.WriteString(fmt.Sprintf("  （未配置，使用 /mcp add <name> <url|command> 添加，或直接编辑 %s）\n", config.MCPPath()))
-		sb.WriteString("\n用法:\n")
-		sb.WriteString("  /mcp list                       列出已配置的 server\n")
-		sb.WriteString("  /mcp add <name> <url>           添加 HTTP server\n")
-		sb.WriteString("  /mcp add <name> <command> [args] 添加 stdio server\n")
-		sb.WriteString("  /mcp remove <name>              删除 server\n")
-		sb.WriteString("  /mcp test <name>                测试连接并列出工具\n")
-		sb.WriteString("  /mcp reload                     重新加载配置\n")
+		sb.WriteString(mcpUsageText())
 		return sb.String()
 	}
 	for _, s := range servers {
@@ -172,24 +167,53 @@ func mcpListText(servers []engine.MCPServerConf, source string) string {
 		if runtimeMCPConnected(s.Name) {
 			state = "已连接"
 		}
+		auth := ""
+		if s.UseOAuth() {
+			auth = "\n    auth: " + mcpOAuthState(s.Name)
+		}
 		if s.Timeout > 0 {
-			sb.WriteString(fmt.Sprintf("  %-15s [%s] %s  timeout=%ds  状态: %s\n", s.Name, transport, addr, s.Timeout, state))
+			sb.WriteString(fmt.Sprintf("  %-15s [%s] %s  timeout=%ds  状态: %s%s\n", s.Name, transport, addr, s.Timeout, state, auth))
 		} else {
-			sb.WriteString(fmt.Sprintf("  %-15s [%s] %s  状态: %s\n", s.Name, transport, addr, state))
+			sb.WriteString(fmt.Sprintf("  %-15s [%s] %s  状态: %s%s\n", s.Name, transport, addr, state, auth))
 		}
 		if len(s.Args) > 0 {
 			sb.WriteString(fmt.Sprintf("    args: %s\n", strings.Join(s.Args, " ")))
 		}
 	}
 	sb.WriteString("\n提示：连接为惰性建立（首次 mcp_call 时握手），未连接 ≠ 不可用。\n")
-	sb.WriteString("\n用法:\n")
-	sb.WriteString("  /mcp list                       列出已配置的 server\n")
-	sb.WriteString("  /mcp add <name> <url>           添加 HTTP server\n")
-	sb.WriteString("  /mcp add <name> <command> [args] 添加 stdio server\n")
-	sb.WriteString("  /mcp remove <name>              删除 server\n")
-	sb.WriteString("  /mcp test <name>                测试连接并列出工具\n")
-	sb.WriteString("  /mcp reload                     重新加载配置\n")
+	sb.WriteString(mcpUsageText())
 	return sb.String()
+}
+
+// mcpUsageText /mcp 的用法说明（list/add/auth/unauth/remove/test/reload）。
+func mcpUsageText() string {
+	var sb strings.Builder
+	sb.WriteString("\n用法:\n")
+	sb.WriteString("  /mcp list                         列出已配置的 server\n")
+	sb.WriteString("  /mcp add <name> <url> [--oauth]   添加 HTTP server（--oauth 表示自动走 OAuth 授权）\n")
+	sb.WriteString("  /mcp add <name> <command> [args]  添加 stdio server\n")
+	sb.WriteString("  /mcp auth <name>                  跑一次 OAuth 授权（浏览器点一下，之后 token 自动续期）\n")
+	sb.WriteString("  /mcp unauth <name>                清除本地 OAuth token（需要重新授权时用）\n")
+	sb.WriteString("  /mcp remove <name>                删除 server\n")
+	sb.WriteString("  /mcp test <name>                  测试连接并列出工具\n")
+	sb.WriteString("  /mcp reload                       重新加载配置\n")
+	return sb.String()
+}
+
+// mcpOAuthState 返回某 server 的 OAuth 状态摘要（剩余有效期 / 未授权）。
+func mcpOAuthState(name string) string {
+	t, err := mcp.LoadOAuthTokens(name)
+	if err != nil {
+		return "OAuth 未授权（执行 /mcp auth " + name + " 完成授权）"
+	}
+	if t.ExpiresAt.IsZero() {
+		return "OAuth 已授权（无过期时间）"
+	}
+	left := time.Until(t.ExpiresAt)
+	if left <= 0 {
+		return "OAuth access_token 已过期（下次调用自动刷新）"
+	}
+	return "OAuth 已授权（剩余 " + left.Round(time.Minute).String() + "，到期自动刷新）"
 }
 
 // runtimeMCPRegistry 当前进程生效的 MCP 注册表（供 /mcp 命令与状态栏查询连接状态）。
@@ -2923,7 +2947,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 	// 内置 /mcp 命令：查看/管理 MCP server
 	a.Commands.Register(agent.Command{
 		Name:        "mcp",
-		Description: "MCP server 管理（/mcp list 列出现状 ｜ /mcp add <name> <url|command> [args...] ｜ /mcp remove <name> ｜ /mcp test <name> ｜ /mcp reload）",
+		Description: "MCP server 管理（/mcp list 列出现状 ｜ /mcp add <name> <url|command> [args...] [--oauth] ｜ /mcp auth <name> 走 OAuth 授权 ｜ /mcp unauth <name> 清 token ｜ /mcp remove <name> ｜ /mcp test <name> ｜ /mcp reload）",
 		Run: func(args string) (string, error) {
 			// MCP 配置独立在 ~/.mizar/mcp.json（旧版回退 config.json 的 mcp_servers）。
 			servers, src, err := config.LoadMCPServers()
@@ -2946,12 +2970,30 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				name := fields[1]
 				addr := fields[2]
 				rest := fields[3:]
+				// --oauth：HTTP server 走 OAuth（自动发现 + PKCE 授权 + token 续期）。
+				// 非 HTTP 传输不支持（stdio server 在本地自己完成鉴权）。
+				wantOAuth := false
+				kept := make([]string, 0, len(rest))
+				for _, a := range rest {
+					if a == "--oauth" || a == "-oauth" {
+						wantOAuth = true
+						continue
+					}
+					kept = append(kept, a)
+				}
+				rest = kept
 				// 判断是 URL 还是 command
 				var serverConf engine.MCPServerConf
 				serverConf.Name = name
 				if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
 					serverConf.URL = addr
+					if wantOAuth {
+						serverConf.Auth = "oauth"
+					}
 				} else {
+					if wantOAuth {
+						return "", fmt.Errorf("--oauth 仅适用于 HTTP server；%q 看起来是 stdio（command）配置", addr)
+					}
 					serverConf.Command = addr
 					serverConf.Args = rest
 				}
@@ -2971,7 +3013,84 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				if err != nil {
 					return "", err
 				}
+				if serverConf.UseOAuth() {
+					return fmt.Sprintf("✓ MCP server %q 已添加/更新（%s，auth=oauth）\n"+
+						"  下一步：执行 /mcp auth %s 完成授权（只需一次，之后 token 到期自动续期）", name, path, name), nil
+				}
 				return fmt.Sprintf("✓ MCP server %q 已添加/更新（%s，已生效）", name, path), nil
+
+			case "auth":
+				if len(fields) < 2 {
+					return "", fmt.Errorf("用法: /mcp auth <name>\n  对配置了 auth=oauth 的 HTTP server 跑一次浏览器授权（token 落盘后自动续期）")
+				}
+				name := fields[1]
+				var found *engine.MCPServerConf
+				for i := range servers {
+					if servers[i].Name == name {
+						found = &servers[i]
+						break
+					}
+				}
+				if found == nil {
+					return "", fmt.Errorf("未找到 server %q（可用: %s）", name, mcpNames(servers))
+				}
+				if found.URL == "" {
+					return "", fmt.Errorf("server %q 是 stdio 传输，不支持 OAuth 授权（stdio server 自己在本地完成鉴权）", name)
+				}
+				var authURL string
+				flow := mcp.AuthFlow{
+					Server:      found.Name,
+					ResourceURL: found.URL,
+					OnAuthURL: func(u string) {
+						authURL = u
+						fmt.Fprintf(os.Stderr, "\n请在浏览器中完成授权（若没自动弹出，请手动打开）：\n%s\n", u)
+						if err := builtins.OpenInBrowser(u); err != nil {
+							fmt.Fprintf(os.Stderr, "（无法自动打开浏览器：%v）\n", err)
+						}
+						fmt.Fprintln(os.Stderr, "等待授权回调中…（最长 5 分钟，Ctrl-C 可取消）")
+					},
+				}
+				if found.OAuth != nil {
+					flow.ClientID = found.OAuth.ClientID
+					flow.ClientSecret = found.OAuth.ClientSecret
+					flow.Scopes = found.OAuth.Scopes
+				}
+				res, err := mcp.Authorize(ctxpkg.Background(), flow)
+				if err != nil {
+					msg := fmt.Sprintf("✗ OAuth 授权失败: %v", err)
+					if authURL != "" {
+						msg += "\n  授权地址（可重试）: " + authURL
+					}
+					return "", errors.New(msg)
+				}
+				// 授权后旧连接没有 token，重建一次让新的 transport 生效。
+				if runtimeMCPRegistry != nil {
+					runtimeMCPRegistry.Reload(servers)
+				}
+				left := "无过期时间"
+				if !res.Tokens.ExpiresAt.IsZero() {
+					left = time.Until(res.Tokens.ExpiresAt).Round(time.Minute).String()
+				}
+				return fmt.Sprintf("✓ server %q 授权成功\n"+
+					"  token 文件: %s\n"+
+					"  access_token 剩余: %s（到期自动用 refresh_token 续期）\n"+
+					"  授权服务器: %s\n"+
+					"  资源元数据: %s\n"+
+					"\n现在 mcp_call 会自动带 Bearer token；之前失败过的调用再试一次即可。",
+					name, res.TokenFilePath, left, res.Issuer, res.ResourceMeta), nil
+
+			case "unauth":
+				if len(fields) < 2 {
+					return "", fmt.Errorf("用法: /mcp unauth <name>")
+				}
+				name := fields[1]
+				if err := mcp.DeleteOAuthTokens(name); err != nil {
+					return "", fmt.Errorf("清除 OAuth token 失败: %w", err)
+				}
+				if runtimeMCPRegistry != nil {
+					runtimeMCPRegistry.Reload(servers)
+				}
+				return fmt.Sprintf("✓ 已清除 server %q 的本地 OAuth token（%s）\n  如需再次使用请执行 /mcp auth %s", name, mcp.OAuthTokenPath(name), name), nil
 
 			case "remove":
 				if len(fields) < 2 {
@@ -3045,7 +3164,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				return fmt.Sprintf("✓ MCP 配置已重新加载并重建连接（%s，%d 个 server: %s）", newSrc, len(newServers), mcpNames(newServers)), nil
 
 			default:
-				return "", fmt.Errorf("未知子命令 %q，支持: list/add/remove/test/reload（输入 /mcp 查看帮助）", cmd)
+				return "", fmt.Errorf("未知子命令 %q，支持: list/add/auth/unauth/remove/test/reload（输入 /mcp 查看帮助）", cmd)
 			}
 		},
 	})
