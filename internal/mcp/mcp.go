@@ -47,6 +47,8 @@ type AuthError struct {
 	Challenge  string // WWW-Authenticate 头（通常含 resource_metadata="..."）
 	Resource   string // Link 头（可能含 rel="...authorization..."）
 	Body       string // 响应体片段
+	// RefreshErr 已配置 OAuth 时自动刷新 token 的失败原因（空表示没尝试/刷新成功但仍 401）。
+	RefreshErr string
 }
 
 func (e *AuthError) Error() string {
@@ -60,6 +62,9 @@ func (e *AuthError) Error() string {
 	}
 	if e.Body != "" {
 		fmt.Fprintf(&sb, "\n  响应: %s", e.Body)
+	}
+	if e.RefreshErr != "" {
+		fmt.Fprintf(&sb, "\n  自动刷新 token 失败: %s", e.RefreshErr)
 	}
 	sb.WriteString("\n  处理方式：把上面的授权地址交给用户，由用户在浏览器里完成授权（必要时用系统默认浏览器自动打开）；" +
 		"不要用浏览器自动化去替用户登录，也不要反复重试。")
@@ -388,13 +393,29 @@ func (t *StdioTransport) Close() error {
 // HTTP (streamable) 传输
 // ---------------------------------------------------------------------------
 
+// TokenSource 动态 token 提供者（OAuth）。
+//
+// 让传输层自己负责「取 token / 过期刷新」，业务层（engine）只管装配，
+// 不必在每个调用点判断 token 是否还有效。
+type TokenSource interface {
+	// Token 返回当前可用的 access token（实现可自行在过期前刷新）。
+	Token(ctx context.Context) (string, error)
+	// Refresh 强制刷新（传输层收到 401 后调用，给一次重试机会）。
+	Refresh(ctx context.Context) error
+}
+
 // HTTPTransport 通过 HTTP POST JSON-RPC 通信。
 type HTTPTransport struct {
 	url       string
 	headers   map[string]string
 	client    *http.Client
 	userAgent string
+	// tokenSrc 非空时每次请求动态取 Bearer token，401 后自动刷新重试一次。
+	tokenSrc TokenSource
 }
+
+// SetTokenSource 装配 OAuth token 源（须在首次 Call 前调用）。
+func (t *HTTPTransport) SetTokenSource(ts TokenSource) { t.tokenSrc = ts }
 
 // SetUserAgent 设置自定义 User-Agent（空串 = Go 默认）。
 // 显式配置的 headers 若含 User-Agent，优先级更高。
@@ -417,14 +438,43 @@ func NewHTTPTransportWithHeaders(url string, timeout time.Duration, headers map[
 }
 
 // Call 实现 Transport。
+//
+// 配置了 TokenSource 时：请求前注入 Authorization，收到 401/403 再刷新一次 token
+// 重试一遍（服务端可能只是 tokend 过期）。仍失败才返回 AuthError 交给人处理。
 func (t *HTTPTransport) Call(ctx context.Context, req rpcRequest) (json.RawMessage, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", t.url, bytes.NewReader(b))
+	out, authErr, err := t.send(ctx, b)
 	if err != nil {
 		return nil, err
+	}
+	if authErr == nil {
+		return out, nil
+	}
+	if t.tokenSrc != nil {
+		if rerr := t.tokenSrc.Refresh(ctx); rerr != nil {
+			authErr.RefreshErr = rerr.Error()
+			return nil, authErr
+		}
+		out2, authErr2, err2 := t.send(ctx, b)
+		if err2 != nil {
+			return nil, err2
+		}
+		if authErr2 == nil {
+			return out2, nil
+		}
+		return nil, authErr2
+	}
+	return nil, authErr
+}
+
+// send 发一次 JSON-RPC 请求。返回 (结果, 401/403 错误, 其它错误)。
+func (t *HTTPTransport) send(ctx context.Context, body []byte) (json.RawMessage, *AuthError, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", t.url, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
@@ -434,13 +484,22 @@ func (t *HTTPTransport) Call(ctx context.Context, req rpcRequest) (json.RawMessa
 	for k, v := range t.headers {
 		httpReq.Header.Set(k, v)
 	}
+	if t.tokenSrc != nil {
+		tok, terr := t.tokenSrc.Token(ctx)
+		if terr != nil {
+			return nil, nil, fmt.Errorf("取 OAuth token 失败: %w", terr)
+		}
+		if tok != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 		// 401/403 往往是「需要 OAuth 授权」：把 WWW-Authenticate 与资源元数据地址带出来，
 		// 让调用方能直接把授权 URL 交给用户，而不是盲试/开浏览器乱撞。
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -448,27 +507,27 @@ func (t *HTTPTransport) Call(ctx context.Context, req rpcRequest) (json.RawMessa
 				StatusCode: resp.StatusCode,
 				Challenge:  resp.Header.Get("WWW-Authenticate"),
 				Resource:   resp.Header.Get("Link"),
-				Body:       truncate(string(body), 500),
-			}
+				Body:       truncate(string(rb), 500),
+			}, nil
 		}
-		return nil, fmt.Errorf("mcp http %d: %s", resp.StatusCode, truncate(string(body), 300))
+		return nil, nil, fmt.Errorf("mcp http %d: %s", resp.StatusCode, truncate(string(rb), 300))
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	rb, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// 支持 SSE 响应（event: message\ndata: {...}）
-	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("event:")) || bytes.HasPrefix(bytes.TrimSpace(body), []byte("data:")) {
-		body = extractSSEData(body)
+	if bytes.HasPrefix(bytes.TrimSpace(rb), []byte("event:")) || bytes.HasPrefix(bytes.TrimSpace(rb), []byte("data:")) {
+		rb = extractSSEData(rb)
 	}
 	var out rpcResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w (body: %s)", err, truncate(string(body), 200))
+	if err := json.Unmarshal(rb, &out); err != nil {
+		return nil, nil, fmt.Errorf("decode response: %w (body: %s)", err, truncate(string(rb), 200))
 	}
 	if out.Error != nil {
-		return nil, out.Error
+		return nil, nil, out.Error
 	}
-	return out.Result, nil
+	return out.Result, nil, nil
 }
 
 // Close 无资源需要释放。

@@ -152,4 +152,86 @@ curl -s http://127.0.0.1:3003/mcp \
 | 配置 | `~/.mizar/mcp.json` 里加 server | MCP 客户端里加 `http://<host>:3003/mcp` |
 | 协议方向 | Mizar 主动调用别人 | 别人主动调用 Mizar 的工具 |
 | 入口 | `mcp_call` 宿主函数 / `/mcp add` | `POST /mcp` |
-| 鉴权 | 可配置 `headers`（如 Bearer） | 必须 `--token` |
+| 鉴权 | 静态 `headers`（如 Bearer）或 `auth: "oauth"` 自动授权 | 必须 `--token` |
+---
+
+## 7. 作为客户端接 OAuth 鉴权的 MCP server（`auth: "oauth"`）
+
+很多 MCP server（尤其企业自建的）用 OAuth 保护 `/mcp`：无 token 一律 401，
+且 `access_token` 只有几小时到一天的有效期。此前 `mcp.json` 只能写死静态
+`headers`，等于每到期一次就要人工换 token 并改配置。现在可以让 Mizar 自己走完
+标准流程（发现 → 动态注册 → PKCE 授权 → 换 token → 到期自动续期）。
+
+### 7.1 配置
+
+```json
+{
+  "mcp_servers": [
+    {
+      "name": "ones",
+      "url": "http://172.16.11.7:30011/mcp",
+      "auth": "oauth"
+    }
+  ]
+}
+```
+
+或用命令添加（`--oauth` 即写入 `auth: "oauth"`）：
+
+```
+/mcp add ones http://172.16.11.7:30011/mcp --oauth
+```
+
+可选覆盖项（一般不用填，自动注册会拿到 `client_id`）：
+
+```json
+{
+  "name": "ones",
+  "url": "http://172.16.11.7:30011/mcp",
+  "auth": "oauth",
+  "oauth": { "client_id": "预分配的 id", "client_secret": "机密客户端才需要", "scopes": ["openid"] }
+}
+```
+
+### 7.2 首次授权（只需一次）
+
+```
+/mcp auth ones
+```
+
+Mizar 会：
+
+1. 探测 401 的 `WWW-Authenticate`，按 RFC 9728 **有序 fallback** 找资源元数据
+   （先 `{origin}/.well-known/oauth-protected-resource{path}`，再裸路径）；
+2. 读 RFC 8414 授权服务器元数据，必要时走动态客户端注册（DCR）拿 `client_id`；
+3. 起本地回调服务（`127.0.0.1` 随机端口），生成 PKCE S256 授权地址，
+   自动用系统浏览器打开并打印地址；
+4. 你在浏览器里点完授权，回调拿到 code，换到 token 并落盘
+   `~/.mizar/mcp_oauth/<server>.json`（0600）。
+
+### 7.3 之后的行为
+
+- `mcp_call` 每次请求自动带 `Authorization: Bearer <access_token>`；
+- 距过期 60s 内自动用 `refresh_token` 提前续期，续期结果写回 token 文件；
+- 服务端返回 401 时，自动刷新一次并重试该请求；
+- 刷新失败（`refresh_token` 过期/被撤销）时，错误里会明确提示
+  「请重新执行 `/mcp auth <server>`」，不会静默失败。
+
+### 7.4 相关命令
+
+| 命令 | 作用 |
+|---|---|
+| `/mcp auth <name>` | 跑一次 OAuth 授权（浏览器点一下），token 落盘 |
+| `/mcp unauth <name>` | 清除本地 token（换账号/权限变更时用） |
+| `/mcp list` | 显示 `auth: OAuth 已授权（剩余 5h，到期自动刷新）` 之类状态 |
+
+### 7.5 排障
+
+- **401 且提示未授权**：先 `/mcp auth <name>`；若仍失败，看输出里的
+  「资源元数据 / 授权服务器」地址是否可访问。
+- **服务端缺 `resource_metadata`**：不影响——MCP 规范的有序 fallback 里
+  第一条 `{origin}/.well-known/oauth-protected-resource{path}` 通常就能命中
+  （实测 ONES 就是这种形态：带 path 的那条 200，裸路径 404）。
+- **服务端不支持 DCR**：在 `oauth.client_id` 里手填预分配的 `client_id`。
+- **stdio server 不支持 `auth: "oauth"`**：stdio server 在本地自己完成鉴权，
+  这类报错是预期行为。
