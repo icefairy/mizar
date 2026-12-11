@@ -966,6 +966,8 @@ func main() {
 	engine.StartDBReaper()
 	// MCPCall：外部 MCP server 长尾能力（Redis/Kafka/MongoDB 等），插件 mcp_call() 直达
 	mcpReg := engine.NewMCPRegistry(nil)
+	// mcpConfs 供系统提示注入「有哪些 MCP 能力、怎么调」（见 mcpPromptGuide）。
+	var mcpConfs []engine.MCPServerConf
 	if *noMCP {
 		log.Printf("已禁用 MCP（--no-mcp）: mcp_call 不可用")
 	} else if servers, src, err := config.LoadMCPServers(); err != nil {
@@ -973,6 +975,7 @@ func main() {
 		log.Printf("MCP 配置读取失败（%s，mcp_call 不可用）: %v", src, err)
 	} else if len(servers) > 0 {
 		mcpReg = engine.NewMCPRegistry(servers)
+		mcpConfs = servers
 		log.Printf("MCP server 配置 %d 个（来源 %s）: %s", len(servers), src, mcpNames(servers))
 	} else {
 		log.Printf("未配置 MCP server（mcp_call 不可用；%s 或 /mcp add 启用）", config.MCPPath())
@@ -1894,6 +1897,11 @@ func main() {
 「请访问某 URL 完成授权」时，**正确做法只有一步**：把 URL 交给用户（用 open_url 工具在默认
 浏览器打开，或直接把地址打印出来），由用户本人完成授权。**不要**用浏览器自动化去替用户登录，
 不要反复重试或换工具乱试——那既浪费时间也可能泄露凭据。`
+	// MCP 能力段：把「有哪些 MCP server、必须经 mcp_call 转发、记忆后端优先级」
+	// 显式写进系统提示。没有 MCP server 时该函数返回空串。
+	if g := mcpPromptGuide(mcpConfs); g != "" {
+		a.System += g
+	}
 	a.VerboseLog = func(msg string) { log.Print(msg) }
 	// Prompt Templates：~/.mizar/prompts/*.md + 项目 .mizar/prompts/*.md
 	promptReg := prompts.NewRegistry()
@@ -3890,6 +3898,46 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 }
 
 // mcpNames 返回 MCP server 名列表（日志用）。
+// mcpPromptGuide 生成系统提示里的「MCP 能力」段。
+//
+// 为什么需要它：MCP server 的工具不会出现在 agent 的工具列表里，只能经 mcp_call
+// 元工具转发。若不在系统提示里点名，模型往往看不见这些能力——或者看见旁边还有
+// 一个本地记忆插件（mem_search 连 SQLite 空库）就先用了它，查空后误判「没有记忆」，
+// 转而去问用户。2026-12-11 用干净 HOME 实测复现过该失败路径。
+// 无 MCP server 时返回空串，不污染提示。
+func mcpPromptGuide(confs []engine.MCPServerConf) string {
+	if len(confs) == 0 {
+		return ""
+	}
+	names := mcpNames(confs)
+	var sb strings.Builder
+	sb.WriteString("\n## 已接入的 MCP 能力（经 mcp_call 调用）\n")
+	sb.WriteString("本机配置了 MCP server：" + names + "。这些 server 的工具**不在**上面的工具列表里，\n")
+	sb.WriteString("必须用元工具转发：`mcp_call {\"server\":\"<名>\",\"tool\":\"<工具>\",\"args\":{...}}`；\n")
+	sb.WriteString("不确定工具名先调 `mcp_tools {\"server\":\"<名>\"}`（省略 server 列出全部）。\n")
+	// 记忆类 MCP（HMEM 等）额外强调后端优先级：本地插件查空 ≠ 没记忆。
+	if hasMemoryMCP(confs) {
+		sb.WriteString("\n### 记忆后端优先级（重要）\n")
+		sb.WriteString("- 需要检索/写入长期记忆时，**优先走 MCP 的记忆工具**（如 `memory_search` / `memory_write`），\n")
+		sb.WriteString("  不要先入为主地只用本地记忆插件 `mem_search` / `mem_write`。\n")
+		sb.WriteString("- 若本地记忆工具返回「暂无记忆」或明显与事实不符，**不要据此断定没有记忆**：\n")
+		sb.WriteString("  那是另一个后端（可能是空库），改用 MCP 的记忆工具再查一次。\n")
+		sb.WriteString("- 不要为了查记忆去改插件文件、禁用插件或改配置——先换调用方式。\n")
+	}
+	return sb.String()
+}
+
+// hasMemoryMCP 判断配置里是否有记忆类 MCP server（名字含 memory / hmem）。
+func hasMemoryMCP(confs []engine.MCPServerConf) bool {
+	for _, c := range confs {
+		n := strings.ToLower(c.Name)
+		if strings.Contains(n, "mem") || strings.Contains(n, "hmem") {
+			return true
+		}
+	}
+	return false
+}
+
 func mcpNames(servers []engine.MCPServerConf) string {
 	names := make([]string, 0, len(servers))
 	for _, s := range servers {
