@@ -1788,6 +1788,83 @@ func main() {
 	}
 	// Skill Manager 工具（agent 可自创 skill）
 	pm.RegisterBuiltin(builtins.SkillManagerTool(skillsDir))
+	// —— 原生 MCP 工具：把 mcp.json 里配置的 server 工具直接交给 agent ——
+	// 有了它，接入一个 MCP server 就只需一条配置，不必再为每个 server 写一份插件。
+	pm.RegisterBuiltin(plugins.Tool{
+		Name: "mcp_call",
+		Description: "调用已配置的 MCP server 上的工具（原生 MCP 通路，优先于任何 per-server 插件）。" +
+			"何时用：需要访问通过 MCP 接入的外部系统（如 ONES、hmem 记忆库）时。" +
+			`参数: {server: string, tool: string, args?: object}；不确定工具名先调 mcp_tools。` +
+			`示例: {"server":"ones","tool":"ones_whoami","args":{}}`,
+		Run: func(args string) (string, error) {
+			var p struct {
+				Server string          `json:"server"`
+				Tool   string          `json:"tool"`
+				Args   json.RawMessage `json:"args"`
+			}
+			if err := json.Unmarshal([]byte(args), &p); err != nil {
+				return "", fmt.Errorf(`mcp_call 参数非法: %v（需要 {"server":"...","tool":"...","args":{}}）`, err)
+			}
+			if p.Server == "" || p.Tool == "" {
+				return "", fmt.Errorf(`mcp_call 需要 server 与 tool，如 {"server":"ones","tool":"ones_whoami","args":{}}`)
+			}
+			if mcpReg == nil {
+				return "", fmt.Errorf("mcp_call: 本进程未初始化 MCP 注册表")
+			}
+			callArgs := "{}"
+			if len(p.Args) > 0 && string(p.Args) != "null" {
+				callArgs = string(p.Args)
+			}
+			return mcpReg.CallFn()(p.Server, p.Tool, callArgs)
+		},
+	})
+	pm.RegisterBuiltin(plugins.Tool{
+		Name: "mcp_tools",
+		Description: "列出 MCP server 可用的工具（名称 + 描述）。何时用：调用 mcp_call 前不确定工具名时；" +
+			"参数: {server?: string}，省略 server 则列出全部已配置 server 的工具。",
+		Run: func(args string) (string, error) {
+			var p struct {
+				Server string `json:"server"`
+			}
+			_ = json.Unmarshal([]byte(args), &p)
+			if mcpReg == nil {
+				return "", fmt.Errorf("mcp_tools: 本进程未初始化 MCP 注册表")
+			}
+			ctx, cancel := ctxpkg.WithTimeout(ctxpkg.Background(), 40*time.Second)
+			defer cancel()
+			conf := mcpReg.Conf()
+			if len(conf) == 0 {
+				return "", fmt.Errorf("mcp_tools: 未配置任何 MCP server（~/.mizar/mcp.json）")
+			}
+			var sb strings.Builder
+			for _, c := range conf {
+				if p.Server != "" && c.Name != p.Server {
+					continue
+				}
+				tools, err := mcpReg.Tools(ctx, c.Name)
+				if err != nil {
+					fmt.Fprintf(&sb, "[%s] ✗ %v\n", c.Name, err)
+					continue
+				}
+				fmt.Fprintf(&sb, "[%s] %d 个工具:\n", c.Name, len(tools))
+				for _, t := range tools {
+					d := strings.TrimSpace(t.Description)
+					if i := strings.IndexByte(d, '\n'); i > 0 {
+						d = d[:i]
+					}
+					if len(d) > 120 {
+						d = d[:120] + "…"
+					}
+					fmt.Fprintf(&sb, "  %-40s %s\n", t.Name, d)
+				}
+			}
+			if p.Server != "" && sb.Len() == 0 {
+				return "", fmt.Errorf("未找到 server %q", p.Server)
+			}
+			return sb.String(), nil
+		},
+	})
+
 	// Session Insights 工具
 	pm.RegisterBuiltin(builtins.InsightsTool(a.StatsData.ToInsightsData()))
 	for _, t := range builtins.ScheduleTools(schedReg) {

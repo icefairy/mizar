@@ -64,7 +64,18 @@ sleep 3; cat /tmp/mcp-auth-ones.log
 （优先 `localhost:14550`，占用则随机端口）→ 收到 code 换 token 落盘 →
 顺手 `initialize + tools/list` 自检并报出工具数。
 
-## 4. 验收
+## 4. 接入后 agent 自己怎么用（不需要写插件）
+
+Mizar 内置两个原生 MCP 工具，直接对着配置干活：
+
+- `mcp_tools {"server":"ones"}` → 列出该 server 全部工具（名字 + 一句话描述）
+- `mcp_call {"server":"ones","tool":"who_am_i","args":{}}` → 调用
+
+**所以接入一个 MCP server 只需一条配置，不要再为它写插件。** 插件只在需要
+「复合动作」（一次调用里拼多步、做本地加工）时才值得写；单纯转发工具的插件
+等于重复实现一遍 `mcp_call`，还会带来 token 双份刷新的坑。
+
+## 5. 验收
 
 ```bash
 mizar -mcp "list"           # 看 auth 状态与剩余时长
@@ -74,7 +85,7 @@ mizar -mcp "verify ones"    # 真连一次，报「N 个工具可用」
 把 `N` 和几个代表性工具名告诉用户。之后会话里直接 `mcp_call{server:"ones", tool:"..."}`
 就能用；token 到期（通常 24h）自动 refresh，无需人工干预。
 
-## 5. 授权失败怎么救（常见三种）
+## 6. 授权失败怎么救（常见三种）
 
 **a) 用户点了同意但回调没到**（端口被拦/页面切换走丢）：
 PKCE 状态已自动落盘，让用户把浏览器地址栏那整段回调 URL 粘回来即可，**不用重来**：
@@ -99,7 +110,7 @@ DCR 出来的 client 绑死回调地址。Mizar 只在本次 redirect_uri 与上
 复用 client_id，否则自动重新注册——若仍失败，用 `--redirect <uri>` 显式指定，
 或让用户提供预分配的 `oauth.client_id` 写进配置。
 
-## 6. 坑位清单
+## 7. 坑位清单
 
 - **不要在 `mcp_call` 里顺手触发授权**：会把工具调用挂几分钟等用户点浏览器。
 - **别手工改 `~/.mizar/mcp_oauth/*.json`**：格式含 `client_id`/`token_endpoint`/
@@ -108,6 +119,7 @@ DCR 出来的 client 绑死回调地址。Mizar 只在本次 redirect_uri 与上
   匹配，服务端注册的是 `localhost` 就必须用 `localhost`。
 - **接入后旧插件要退役**：同一份数据用插件 + MCP 双份会重复暴露工具、且 token
   各刷各的（refresh_token 会轮换，后刷新的一方会让另一方失效）。确认 MCP 通路
-  可用后，把对应插件从 `~/.mizar/extensions/` 移除。
+  可用后，把对应插件重命名为 `<name>.ts.disabled`（加载器只认 .ts/.js，等于停用
+  且随时可恢复），然后重启 mizar。
 - **不改用户已有配置**：`add` 同名会覆盖该条，改前先用 `list` 确认；批量改动
   先 `cp ~/.mizar/mcp.json ~/.mizar/mcp.json.bak`。

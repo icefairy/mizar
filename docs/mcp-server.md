@@ -162,6 +162,19 @@ curl -s http://127.0.0.1:3003/mcp \
 `headers`，等于每到期一次就要人工换 token 并改配置。现在可以让 Mizar 自己走完
 标准流程（发现 → 动态注册 → PKCE 授权 → 换 token → 到期自动续期）。
 
+### 7.0.1 agent 侧工具：mcp_call / mcp_tools
+
+配置好的 server 会以两个内置工具的形式直接交给 agent（无需写插件）：
+
+```
+mcp_tools {"server":"ones"}                        # 列出该 server 的工具（名 + 描述）
+mcp_call  {"server":"ones","tool":"who_am_i","args":{}}   # 调用
+```
+
+因此「接入一个 MCP server」= 改一次 `mcp.json`，不再需要 per-server 插件。
+插件只在需要复合动作（多步拼装、本地加工）时才有价值；纯转发工具等于把
+`mcp_call` 重写一遍，还会引入 refresh_token 双份刷新的问题。
+
 ### 7.0 非交互入口（脚本 / agent 用）
 
 REPL 里的 `/mcp ...` 有个等价的一次性命令行入口，执行完即退出，输出一致：
