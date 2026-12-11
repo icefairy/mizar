@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """创建 GitHub Release 并上传 dist/ 下的四个 xz 预编译资产。
-凭据从 ~/.git-credentials 的 github.com 条目读取；网络走 socks5h 代理。
+凭据从 ~/.git-credentials 的 github.com 条目读取；代理从环境变量
+（MIZAR_PROXY/https_proxy/all_proxy）或私有文件 ~/.mizar/release-proxy 读取，
+仓库内不含任何代理账号密码。
 用法:
   python3 tools/github_release_upload.py check
   python3 tools/github_release_upload.py create <tag> [--title ...] [--notes-file FILE] [--asset ...]
@@ -19,8 +21,10 @@ except ImportError:
 
 REPO = "icefairy/mizar"
 API = f"https://api.github.com/repos/{REPO}"
-PROXY = "socks5h://REDACTED"
 CRED = Path.home() / ".git-credentials"
+# 代理地址（含账号密码）绝不写进仓库：优先环境变量，其次本地私有文件 ~/.mizar/release-proxy
+PROXY_FILE = Path.home() / ".mizar" / "release-proxy"
+PROXY_ENVS = ("MIZAR_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
 DEFAULT_ASSETS = [
     "mizar-linux-amd64.xz",
     "mizar-linux-arm64.xz",
@@ -29,13 +33,26 @@ DEFAULT_ASSETS = [
 ]
 
 
+def load_proxy():
+    """读取代理地址：环境变量 > ~/.mizar/release-proxy 文件，均可为空（直连）。"""
+    for k in PROXY_ENVS:
+        v = os.environ.get(k)
+        if v:
+            return v.strip()
+    if PROXY_FILE.is_file():
+        return PROXY_FILE.read_text(encoding="utf-8").strip()
+    return ""
+
+
 def session():
     m = re.search(r"https://([^:]+):([^@]+)@github\.com", CRED.read_text())
     if not m:
         sys.exit("在 ~/.git-credentials 中找不到 github.com 凭据")
     user, token = urllib.parse.unquote(m.group(1)), urllib.parse.unquote(m.group(2))
     s = requests.Session()
-    s.proxies.update({"https": PROXY, "http": PROXY})
+    proxy = load_proxy()
+    if proxy:
+        s.proxies.update({"https": proxy, "http": proxy})
     s.auth = (user, token)
     s.headers.update({"Accept": "application/vnd.github+json"})
     return s
