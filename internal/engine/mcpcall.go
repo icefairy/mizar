@@ -259,6 +259,21 @@ func (r *MCPRegistry) Connected(name string) bool {
 
 // CallFn 返回可直接装配进 HostFuncs.MCPCall 的调用函数。
 // 每次调用解析 argsJSON（对象）→ 按名查 server → 惰性初始化 → CallTool。
+// Tools 连接（或复用已有连接）指定 server 并列出其可用工具。
+// 供 agent 侧 mcp_tools 工具使用：调用前先看清工具名，避免瞎猜。
+func (r *MCPRegistry) Tools(ctx context.Context, server string) ([]mcp.Tool, error) {
+	if r == nil {
+		return nil, fmt.Errorf("MCP 注册表未初始化")
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	c, err := r.get(server, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.client.ListTools(ctx, c.tr)
+}
+
 func (r *MCPRegistry) CallFn() MCPCallFn {
 	return func(server, tool, argsJSON string) (string, error) {
 		if r == nil || len(r.conf) == 0 {

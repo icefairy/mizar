@@ -30,6 +30,10 @@ token 再改配置，这也是当初不得不给这类 server 单独写一个插
 - **内置技能 `mcp-connect`**：内嵌进二进制（`internal/assets/skills/`），
   老机器更新后自动释放到 `~/.mizar/skills/`（用户改过的保留），
   换机器开箱可用。内容涵盖判型 → 写配置 → 授权 → 自检 → 三种失败的救法。
+- **agent 侧原生工具**：新增内置 `mcp_call`（调用 server 上的任意工具）与
+  `mcp_tools`（列出工具名+描述），`engine.MCPRegistry` 增加 `Tools()`。
+  至此「接入一个 MCP server」只需改一次 `mcp.json`，不再需要 per-server 插件；
+  `ones_mcp.ts` 这类纯转发的插件已停用（改名为 `.ts.disabled`）。
 - **实测**：发现 → DCR → PKCE 授权地址生成全通（该服务端 401 不返回
   `resource_metadata` 且裸路径 404，靠规范的有序 fallback 兜住）。授权本身用手动模式
   完成，之后 initialize / tools/list（68 个工具）/ refresh 全部正常。
