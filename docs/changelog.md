@@ -1,4 +1,4 @@
-## [未发布] — 2026-12-11 MCP 客户端支持 OAuth 自动授权（auth: "oauth"）
+## [v0.8.24] — 2026-12-11 MCP 接入从「写插件」变成「改一行配置」
 
 此前 `~/.mizar/mcp.json` 的 HTTP server 只能写死静态 `headers`，遇到 OAuth 保护的
 MCP server（如 ONES，access_token 24h 过期、无 client_credentials）就只能人工换

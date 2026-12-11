@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.23`**
+**当前版本：`v0.8.24`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.23-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.24-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -45,32 +45,37 @@
 
 ---
 
-## v0.8.23 亮点：缓存命中率从 45% 拉回 99%
+## v0.8.24 亮点：MCP 接入从「写插件」变成「改一行配置」
 
-一条 22 万 token 的长会话，命中率在 **99% ↔ 45%** 之间锯齿，单次成本差 20 倍
-（0.003 元 ↔ 0.064 元）。三个独立原因叠加，逐个修掉：
+此前接入一个 MCP server（比如 ONES）只有两条路：手工把 access_token 抄进
+`mcp.json` 的 `headers`（24h 一过期就全员失效），或者给每个 server 单独写一份插件。
+现在两条都不需要了：
 
-- **复盘不抢跑**：后台复盘的判定原本挂在「工具步尾部」，而它第一件事是
-  `turnsSinceLastReview++`——轮次计数器被当成步数用，一次提问几十个工具步，几步就攒满
-  阈值，于是**新一轮刚开跑就弹「已沉淀 技能 xxx」**，且一轮内反复触发反复重建提示。
-  现在整段搬到 `Run` 的 `defer`：每轮恰好判定一次、只在一轮真正收尾后动手。
-- **会话粘性（x-session-id）**：上游 prompt 前缀缓存**按实例隔离**，同一会话的连续请求
-  一旦落到不同实例就全部 miss。现在 mizar 出站请求带上本地会话 id（走 `ctx` 传递，
-  WebUI 多会话共享同一个 `*llm.OpenAI` 也不串台；`SessionIDFn` 保证 `/session` 切换与
-  `/fork` 后跟着变；子代理继承同一 id）。
-  网关侧（璇玑）也做了配套：`selectCandidates` 末尾原本会对「同 tier + 同权重 + 同折扣」
-  的一组上游随机打乱（为避免流量倾斜），正是它让同一会话的相邻两轮落到不同上游；现在
-  **在随机打乱之后**把上次用过的上游提到「它所在 tier 组的组首」（先打乱后提前，提前插会
-  被同组打乱重新打散），且只在同 tier 内移动以保留 `subscription < free < payg` 的成本护栏；
-  会话→上游映射为 LRU 20000 + TTL 30min，失败/冷却/欠费自动解绑漂移。
-- **提示分层**：工具清单/技能索引/插件说明原本拼在 **system** 里，一变（插件热加载、
-  `tool_search` 加载工具、技能沉淀）就把整条 system 连同其后**全部历史**的前缀作废。
-  现在拆成 `VolatilePrompt()`，作为一条 **user** 消息追加在本轮 turn 之后。
-  刻意不用 system 角色——网关为兼容「system 只能出现一次」的严格上游会把所有 system
-  合并回首位，那样挪出来等于没挪。实测 system 从 26685 字符降到 **7524（-72%）**，
-  且全流恰好一条 system 在首位。
+- **OAuth 自动授权**：`mcp.json` 里加 `"auth": "oauth"`，Mizar 自己走完标准流程——
+  401 线索 → RFC 9728 资源元数据（**按规范有序 fallback**：先
+  `{origin}/.well-known/oauth-protected-resource{path}`，再裸路径）→ RFC 8414 授权服务器
+  元数据 → 动态注册 (DCR) → PKCE S256 → 换 token → 落盘 `~/.mizar/mcp_oauth/<server>.json`(0600)。
+  到期前 60s 主动 refresh，服务端 401 时刷新一次并重试；刷新失败会明说「执行 `/mcp auth`」，
+  不再让用户对着一句 `mcp rpc error` 瞎猜。
+- **授权只由 `/mcp auth` 触发，绝不放进 `mcp_call`**：否则一次工具调用要挂着等用户去
+  浏览器点几分钟。默认模式起本地回调服务（优先 `localhost:14550`，占用则随机端口）、
+  自动开浏览器，收到 code 就换 token 并顺手 `initialize + tools/list` 自检报工具数。
+- **两种兜底**：`--manual` 只给授权地址 + 落盘 PKCE 不启回调；`--code '<回调URL或code>'`
+  拿它换 token。起因是 ONES 授权页是纯前端 SPA（`/mcp/oauth/authorize` 只做 302 透传，
+  真正签发在 `/project/api/.../mcp_authorize`），CLI 自动模式在它上面只会收到
+  `?error=unsupported_response_type`，等回调永远等不到。
+- **agent 侧原生工具 `mcp_call` / `mcp_tools`**：配置好的 server 直接以内置工具形式交给
+  agent——`mcp_tools {"server":"ones"}` 列工具、`mcp_call {"server":"ones","tool":"who_am_i"}`
+  调用。**接入一个 server = 改一次 `mcp.json`，不再写 per-server 插件**；纯转发插件还会
+  导致 refresh_token 双份刷新互相顶掉。`ones_mcp.ts` 已按此退役。
+- **非交互入口**：`mizar -mcp "list|add|auth|verify|unauth|remove|reload"`，与 REPL 的
+  `/mcp` 共用同一实现，脚本和 agent 都能自己完成接入。
+- **内置技能 `mcp-connect`**：内嵌进二进制，随启动释放到 `~/.mizar/skills/`（用户改过的保留），
+  内容涵盖判型 → 写配置 → 授权 → 自检 → 三种失败的救法，换机器开箱可用。
 
-**实测效果**（同一条 22.8 万 token 会话）：连续 6 次命中率 99.7%~99.9%，单次 0.005 元。
+**实测**：ONES（68 个工具）从「插件硬编码 token」迁到原生通路，`mcp_call` 直调
+`who_am_i` 正常返回；该服务端 401 不带 `resource_metadata` 且裸路径 404，
+靠规范的有序 fallback 兜住。
 
 - **压缩超限自愈（v0.8.21）**：自动压缩不再裸发全量。`SummarizeSafe` 先试全量，撞 400 时从上游错误体里
   **解析真实上下文上限**（`> N maximum` / `maximum context length is N`），按 `上限×80%` 一次截断重试，
@@ -1022,7 +1027,7 @@ mizar/
 **唯一真源**：`cmd/mizar/main.go` 第 57 行
 
 ```go
-var version = "v0.8.23"
+var version = "v0.8.24"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1030,7 +1035,7 @@ var version = "v0.8.23"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.23-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.24-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |

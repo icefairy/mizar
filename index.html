@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.23</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.24</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -159,6 +159,14 @@
     <section id="news">
       <h2>最新动态</h2>
       <div class="grid cols-2">
+        <div class="card">
+          <h3>v0.8.24 · MCP 接入从「写插件」变成「改一行配置」</h3>
+          <p><strong>OAuth 自动授权</strong>：<code>mcp.json</code> 里加 <code>"auth": "oauth"</code>，Mizar 自己走完 401 线索 → RFC 9728 资源元数据（<strong>按规范有序 fallback</strong>）→ RFC 8414 授权服务器元数据 → 动态注册 (DCR) → PKCE S256 → 换 token → 落盘 <code>~/.mizar/mcp_oauth/&lt;server&gt;.json</code>。到期前 60s 主动 refresh，401 时刷新一次并重试。</p>
+          <p><strong>授权只由 <code>/mcp auth</code> 触发</strong>，绝不放进 <code>mcp_call</code>——否则一次工具调用要挂着等用户点浏览器。默认起本地回调服务（优先 <code>localhost:14550</code>，占用则随机端口）+ 自动开浏览器，收到 code 即换 token 并顺手 <code>initialize + tools/list</code> 自检报工具数；<code>--manual</code> / <code>--code</code> 两种兜底覆盖「授权页是纯前端 SPA、回调永远等不到」的服务端（如 ONES）。</p>
+          <p><strong>agent 侧原生工具 <code>mcp_call</code> / <code>mcp_tools</code></strong>：配置好的 server 直接以内置工具形式交给 agent。<strong>接入一个 server = 改一次 <code>mcp.json</code>，不再写 per-server 插件</strong>；纯转发插件还会导致 refresh_token 双份刷新互相顶掉。<code>ones_mcp.ts</code> 已按此退役。</p>
+          <p><strong>非交互入口 + 内置技能</strong>：<code>mizar -mcp "list|add|auth|verify|...)"</code> 与 REPL 的 <code>/mcp</code> 共用同一实现；<code>mcp-connect</code> 技能内嵌进二进制，随启动释放到 <code>~/.mizar/skills/</code>，换机器开箱可用。</p>
+          <p><strong>实测</strong>：ONES（68 个工具）从「插件硬编码 token」迁到原生通路，<code>mcp_call</code> 直调 <code>who_am_i</code> 正常返回。</p>
+        </div>
         <div class="card">
           <h3>v0.8.23 · 缓存命中率从 45% 拉回 99%（复盘时机 + 会话亲和 + 提示分层）</h3>
           <p><strong>三个独立原因叠加</strong>：一条 22 万 token 的长会话，命中率在 <strong>99% ↔ 45%</strong> 之间锯齿，单次成本差 20 倍（0.003 元 ↔ 0.064 元）。</p>
@@ -286,7 +294,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.23/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.24/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64
