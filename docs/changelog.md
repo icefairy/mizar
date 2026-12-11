@@ -23,6 +23,13 @@ token 再改配置，这也是当初不得不给这类 server 单独写一个插
 - **修 client_id 复用的坑**：DCR 出来的 client 绑死 `redirect_uri`，
   之前只比较 token_endpoint 就复用 `client_id`，端口一变（自动模式随机端口）授权
   必然失败。现在 token 文件记录 `redirect_uri`，只有一致才复用，否则重新注册。
+- **非交互入口**：新增 `mizar -mcp "<args>"`（`list/add/auth/verify/unauth/remove/reload`），
+  与 REPL 的 `/mcp` 共用 `runMCPCommand`，让脚本和 agent 能自己完成接入；
+  授权默认走「本地回调服务」（优先 `localhost:14550`，占用则随机端口），
+  收到 code 后自动换 token 并自检 `initialize + tools/list` 报工具数。
+- **内置技能 `mcp-connect`**：内嵌进二进制（`internal/assets/skills/`），
+  老机器更新后自动释放到 `~/.mizar/skills/`（用户改过的保留），
+  换机器开箱可用。内容涵盖判型 → 写配置 → 授权 → 自检 → 三种失败的救法。
 - **实测**：发现 → DCR → PKCE 授权地址生成全通（该服务端 401 不返回
   `resource_metadata` 且裸路径 404，靠规范的有序 fallback 兜住）。授权本身用手动模式
   完成，之后 initialize / tools/list（68 个工具）/ refresh 全部正常。

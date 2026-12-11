@@ -162,6 +162,25 @@ curl -s http://127.0.0.1:3003/mcp \
 `headers`，等于每到期一次就要人工换 token 并改配置。现在可以让 Mizar 自己走完
 标准流程（发现 → 动态注册 → PKCE 授权 → 换 token → 到期自动续期）。
 
+### 7.0 非交互入口（脚本 / agent 用）
+
+REPL 里的 `/mcp ...` 有个等价的一次性命令行入口，执行完即退出，输出一致：
+
+```bash
+mizar -mcp "list"                                   # 列出配置 + OAuth 状态
+mizar -mcp "add ones http://host:30011/mcp --oauth" # 写配置
+mizar -mcp "auth ones"                              # 起本地回调、打开浏览器、等回调、换 token、自检
+mizar -mcp "verify ones"                            # 真连一次，报可用工具数
+mizar -mcp "unauth ones"                            # 清 token
+mizar -mcp "remove ones"                            # 删配置
+```
+
+两者共用同一份实现（`runMCPCommand`），不存在行为差异。授权要等用户点浏览器，
+脚本里请放到后台跑（`> log 2>&1 &`）再从日志里取授权地址。
+
+配套内置技能 **`mcp-connect`**（随二进制释放到 `~/.mizar/skills/`）记录了完整
+半自动接入流程，说一句「接入 http://xxx/mcp」即可由 agent 照做。
+
 ### 7.1 配置
 
 ```json

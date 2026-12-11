@@ -92,9 +92,17 @@ const (
 	manualRedirectURI = "http://localhost:14550/callback"
 	// pendingAuthTTL pending 文件过期时间（授权码本身寿命通常只有几分钟）。
 	pendingAuthTTL = 30 * time.Minute
+	// fixedCallbackAddr/URI 自动模式优先用的固定回调端口：与历史注册过的
+	// client 保持一致，端口占用时自动退回随机端口。
+	fixedCallbackAddr = "localhost:14550"
+	fixedCallbackURI  = "http://localhost:14550/callback"
 )
 
-// Authorize 跑完整自动授权：发现 → 注册 → PKCE 授权 → 本地回调 → 换 token → 落盘。
+// Authorize 跑完整自动授权：发现 → 注册 → PKCE → 本地回调服务 → 换 token → 落盘。
+//
+// 回调服务监听本地端口（优先 14550 这个固定端口，被占用才用随机端口）：固定端口能
+// 复用上次动态注册的 client（DCR 出来的 client 绑定 redirect_uri），少一次注册；
+// 随机端口保证永远能起来。授权成功后顺手做一次自检（initialize + tools/list）。
 func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 	if f.OnAuthURL == nil {
 		return nil, fmt.Errorf("Authorize: OnAuthURL 不能为空（需要把授权地址交给用户）")
@@ -104,23 +112,20 @@ func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 		timeout = defaultAuthTimeout
 	}
 
-	// 先占端口，redirect_uri 必须与动态注册时提交的一致。
-	listenAddr := f.ListenAddr
-	if listenAddr == "" {
-		listenAddr = "127.0.0.1:0"
-	}
-	ln, err := net.Listen("tcp", listenAddr)
+	ln, redirectURI, err := listenCallback(f.ListenAddr)
 	if err != nil {
-		return nil, fmt.Errorf("启动本地回调服务 %s: %w", listenAddr, err)
+		return nil, err
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	f.RedirectURI = fmt.Sprintf("http://127.0.0.1:%d/callback", port)
+	f.RedirectURI = redirectURI
 
 	prep, err := PrepareAuthorization(ctx, f)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
+	// 先把 PKCE 状态落盘：万一回调没等到，用户还能直接 `/mcp auth <name> --code ...`
+	// 救回来，不必从头再走一遍 --manual。
+	pendingPath, perr := prep.Save()
 
 	resCh := make(chan callbackResult, 1)
 	srv := &http.Server{Handler: callbackHandler(resCh)}
@@ -140,13 +145,16 @@ func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 	case cb = <-resCh:
 	case <-waitCtx.Done():
 		return nil, fmt.Errorf("等待授权回调超时（%s）：没收到 %s 的回跳请求。\n"+
-			"  可能是授权页未完成、或回调端口被拦。若服务端授权页在 CLI 场景下点不动，"+
-			"可改用手动模式：/mcp auth %s --manual", timeout, prep.RedirectURI, f.Server)
+			"  若浏览器里其实已经点了同意，把它的回调地址（带 code 的那段 URL）粘回来即可：\n"+
+			"    /mcp auth %s --code '<粘贴回调URL>'\n"+
+			"  （PKCE 状态已保存%s，不必重新走授权）",
+			timeout, prep.RedirectURI, f.Server, pendingHint(pendingPath, perr))
 	}
 	if cb.errMsg != "" {
 		return nil, fmt.Errorf("授权被拒绝或失败: %s\n"+
-			"  若这是服务端授权页（而非 OAuth 端点）返回的错误，多为其页面交互限制所致，"+
-			"可改用手动模式：/mcp auth %s --manual", cb.errMsg, f.Server)
+			"  若这是服务端授权页（而非 OAuth 端点）返回的错误，多为其页面交互限制所致；\n"+
+			"  可在页面里完成授权后把回调 URL 粘回来：/mcp auth %s --code '<粘贴回调URL>'",
+			cb.errMsg, f.Server)
 	}
 	if cb.state != prep.State {
 		return nil, fmt.Errorf("授权回调 state 不匹配（防 CSRF 校验失败）")
@@ -155,6 +163,45 @@ func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 		return nil, fmt.Errorf("授权回调未带 code")
 	}
 	return CompleteAuthorization(ctx, prep, cb.code)
+}
+
+// listenCallback 起本地回调服务：优先固定端口（便于复用已注册的 redirect_uri），
+// 占用则退回随机端口。返回监听器和与之对应的 redirect_uri。
+func listenCallback(explicitAddr string) (net.Listener, string, error) {
+	if explicitAddr != "" {
+		ln, err := net.Listen("tcp", explicitAddr)
+		if err != nil {
+			return nil, "", fmt.Errorf("启动本地回调服务 %s: %w", explicitAddr, err)
+		}
+		return ln, redirectURIFor(explicitAddr, ln), nil
+	}
+	// 先试固定端口：和已注册 client 的 redirect_uri 保持一致，避免重新 DCR。
+	if ln, err := net.Listen("tcp", fixedCallbackAddr); err == nil {
+		return ln, fixedCallbackURI, nil
+	}
+	const fallback = "127.0.0.1:0"
+	ln, err := net.Listen("tcp", fallback)
+	if err != nil {
+		return nil, "", fmt.Errorf("启动本地回调服务: %w", err)
+	}
+	return ln, redirectURIFor(fallback, ln), nil
+}
+
+// redirectURIFor 由监听地址推出 redirect_uri（主机名沿用请求的写法）。
+func redirectURIFor(addr string, ln net.Listener) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.HasSuffix(addr, ":0") {
+		host = "127.0.0.1"
+	}
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	return fmt.Sprintf("http://%s:%s/callback", host, portStr)
+}
+
+func pendingHint(path string, err error) string {
+	if err != nil || path == "" {
+		return ""
+	}
+	return "（" + path + "）"
 }
 
 // PrepareAuthorization 只做授权前准备：发现元数据 → 取 client_id → 生成 PKCE → 拼地址。
@@ -510,4 +557,41 @@ func ExtractAuthError(input string) string {
 		e += ": " + d
 	}
 	return e
+}
+
+// LatestPendingAuth 返回最近一次留下的 pending 授权状态。
+// 用于 `/mcp auth --code <code>` 省略 server 名的场景（用户刚跑完一轮授权，
+// 不想再回忆是哪个 server）。
+func LatestPendingAuth() (*AuthPrep, error) {
+	dir := OAuthTokenDir()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("没有待完成的授权（读不到 %s: %v）", dir, err)
+	}
+	var latest *AuthPrep
+	suffix := ".pending.json"
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), suffix) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var p AuthPrep
+		if err := json.Unmarshal(b, &p); err != nil {
+			continue
+		}
+		if !p.CreatedAt.IsZero() && time.Since(p.CreatedAt) > pendingAuthTTL {
+			continue
+		}
+		if latest == nil || p.CreatedAt.After(latest.CreatedAt) {
+			cp := p
+			latest = &cp
+		}
+	}
+	if latest == nil {
+		return nil, fmt.Errorf("没有未过期的待完成授权；请先执行 /mcp auth <name>")
+	}
+	return latest, nil
 }
