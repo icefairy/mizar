@@ -15,9 +15,17 @@ token 再改配置，这也是当初不得不给这类 server 单独写一个插
   `/mcp unauth <name>`（清 token）；`/mcp list` 显示 OAuth 状态与剩余有效期。
 - **设计取舍**：交互式授权只由 `/mcp auth` 显式触发，**不放进 `mcp_call`**——否则一次
   工具调用要挂着等用户去浏览器点几分钟。不引入第三方 OAuth 库，`go.mod` 不变。
-- **实测**：对 ONES（`http://172.16.11.7:30011/mcp`）端到端跑通发现 → DCR → PKCE
-  授权地址生成。该服务端 401 不返回 `resource_metadata` 且裸路径 404，正是靠规范的
-  有序 fallback 兜住，说明「缺 `resource_metadata`」不构成接入障碍。
+- **手动授权兜底**：`/mcp auth <name> --manual` 只做发现 + PKCE + 落盘 pending，
+  打印授权地址；`/mcp auth <name> --code '<整段回调URL或code>'` 拿它换 token。
+  起因是 ONES 的授权页是纯前端 SPA（`/mcp/oauth/authorize` 只做 302 透传，真正签发
+  在 `/project/api/.../mcp_authorize`），CLI 自动模式在它上面会收到
+  `?error=unsupported_response_type` 这类前端错误，等回调永远等不到。
+- **修 client_id 复用的坑**：DCR 出来的 client 绑死 `redirect_uri`，
+  之前只比较 token_endpoint 就复用 `client_id`，端口一变（自动模式随机端口）授权
+  必然失败。现在 token 文件记录 `redirect_uri`，只有一致才复用，否则重新注册。
+- **实测**：发现 → DCR → PKCE 授权地址生成全通（该服务端 401 不返回
+  `resource_metadata` 且裸路径 404，靠规范的有序 fallback 兜住）。授权本身用手动模式
+  完成，之后 initialize / tools/list（68 个工具）/ refresh 全部正常。
 
 ## [v0.8.23] — 2026-12-10 缓存命中三重修复（复盘时机 + 会话亲和 + 提示分层）
 
