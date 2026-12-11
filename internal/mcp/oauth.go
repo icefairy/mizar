@@ -353,21 +353,24 @@ type tokenResponse struct {
 
 // OAuthTokens 落盘的授权状态（每 server 一份）。
 type OAuthTokens struct {
-	Server                  string    `json:"server"`
-	Resource                string    `json:"resource"`
-	Issuer                  string    `json:"issuer"`
-	AuthorizationEndpoint   string    `json:"authorization_endpoint"`
-	TokenEndpoint           string    `json:"token_endpoint"`
-	RegistrationEndpoint    string    `json:"registration_endpoint"`
-	ClientID                string    `json:"client_id"`
-	ClientSecret            string    `json:"client_secret,omitempty"`
-	TokenEndpointAuthMethod string    `json:"token_endpoint_auth_method,omitempty"`
-	Scopes                  []string  `json:"scopes,omitempty"`
-	AccessToken             string    `json:"access_token"`
-	RefreshToken            string    `json:"refresh_token,omitempty"`
-	TokenType               string    `json:"token_type,omitempty"`
-	ExpiresAt               time.Time `json:"expires_at,omitempty"`
-	UpdatedAt               time.Time `json:"updated_at,omitempty"`
+	Server                  string   `json:"server"`
+	Resource                string   `json:"resource"`
+	Issuer                  string   `json:"issuer"`
+	AuthorizationEndpoint   string   `json:"authorization_endpoint"`
+	TokenEndpoint           string   `json:"token_endpoint"`
+	RegistrationEndpoint    string   `json:"registration_endpoint"`
+	ClientID                string   `json:"client_id"`
+	ClientSecret            string   `json:"client_secret,omitempty"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
+	Scopes                  []string `json:"scopes,omitempty"`
+	AccessToken             string   `json:"access_token"`
+	RefreshToken            string   `json:"refresh_token,omitempty"`
+	TokenType               string   `json:"token_type,omitempty"`
+	// RedirectURI 动态注册时提交的回调地址。DCR 出来的 client 通常绑定这个地址，
+	// 端口变了就必须重新注册，否则授权必然失败——复用时据此校验。
+	RedirectURI string    `json:"redirect_uri,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 }
 
 // OAuthTokenDir token 落盘目录（~/.mizar/mcp_oauth）。

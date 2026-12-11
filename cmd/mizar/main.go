@@ -200,6 +200,21 @@ func mcpUsageText() string {
 	return sb.String()
 }
 
+// mcpAuthSuccessText 授权成功后的统一输出。
+func mcpAuthSuccessText(name string, res *mcp.AuthResult) string {
+	left := "无过期时间"
+	if res != nil && !res.Tokens.ExpiresAt.IsZero() {
+		left = time.Until(res.Tokens.ExpiresAt).Round(time.Minute).String()
+	}
+	return fmt.Sprintf("✓ server %q 授权成功\n"+
+		"  token 文件: %s\n"+
+		"  access_token 剩余: %s（到期自动用 refresh_token 续期）\n"+
+		"  授权服务器: %s\n"+
+		"  资源元数据: %s\n"+
+		"\n现在 mcp_call 会自动带 Bearer token；之前失败过的调用再试一次即可。",
+		name, res.TokenFilePath, left, res.Issuer, res.ResourceMeta)
+}
+
 // mcpOAuthState 返回某 server 的 OAuth 状态摘要（剩余有效期 / 未授权）。
 func mcpOAuthState(name string) string {
 	t, err := mcp.LoadOAuthTokens(name)
@@ -3021,9 +3036,65 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 
 			case "auth":
 				if len(fields) < 2 {
-					return "", fmt.Errorf("用法: /mcp auth <name>\n  对配置了 auth=oauth 的 HTTP server 跑一次浏览器授权（token 落盘后自动续期）")
+					return "", fmt.Errorf("用法: /mcp auth <name> [--manual] [--code <code|回调URL>] [--redirect <uri>] [--scope \"s1 s2\"]")
 				}
 				name := fields[1]
+				var (
+					manual   bool
+					codeVal  string
+					redirect string
+					scopeArg string
+				)
+				for i := 2; i < len(fields); i++ {
+					switch fields[i] {
+					case "--manual", "-manual", "manual":
+						manual = true
+					case "--code", "-code":
+						if i+1 < len(fields) {
+							codeVal = fields[i+1]
+							i++
+						}
+					case "--redirect", "-redirect":
+						if i+1 < len(fields) {
+							redirect = fields[i+1]
+							i++
+						}
+					case "--scope", "-scope":
+						if i+1 < len(fields) {
+							scopeArg = fields[i+1]
+							i++
+						}
+					default:
+						// 宽松兜底：直接把回调 URL / code=xxx 粘在命令后面也能用
+						if codeVal == "" && (strings.Contains(fields[i], "://") || strings.Contains(fields[i], "code=")) {
+							codeVal = fields[i]
+						}
+					}
+				}
+
+				// 模式 B：--code 用上一轮 --manual 留下的 PKCE verifier 换 token。
+				if codeVal != "" {
+					prep, err := mcp.LoadPendingAuth(name)
+					if err != nil {
+						return "", err
+					}
+					if redirect != "" {
+						prep.RedirectURI = redirect
+					}
+					if st := mcp.ExtractAuthState(codeVal); st != "" && prep.State != "" && st != prep.State {
+						return "", fmt.Errorf("粘贴内容里的 state 与本机记录不一致（多半来自另一轮授权）；"+
+							"请重新执行 /mcp auth %s --manual 再走一遍", name)
+					}
+					res, err := mcp.CompleteAuthorization(ctxpkg.Background(), prep, codeVal)
+					if err != nil {
+						return "", err
+					}
+					if runtimeMCPRegistry != nil {
+						runtimeMCPRegistry.Reload(servers)
+					}
+					return mcpAuthSuccessText(name, res), nil
+				}
+
 				var found *engine.MCPServerConf
 				for i := range servers {
 					if servers[i].Name == name {
@@ -3037,29 +3108,61 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				if found.URL == "" {
 					return "", fmt.Errorf("server %q 是 stdio 传输，不支持 OAuth 授权（stdio server 自己在本地完成鉴权）", name)
 				}
-				var authURL string
 				flow := mcp.AuthFlow{
 					Server:      found.Name,
 					ResourceURL: found.URL,
-					OnAuthURL: func(u string) {
-						authURL = u
-						fmt.Fprintf(os.Stderr, "\n请在浏览器中完成授权（若没自动弹出，请手动打开）：\n%s\n", u)
-						if err := builtins.OpenInBrowser(u); err != nil {
-							fmt.Fprintf(os.Stderr, "（无法自动打开浏览器：%v）\n", err)
-						}
-						fmt.Fprintln(os.Stderr, "等待授权回调中…（最长 5 分钟，Ctrl-C 可取消）")
-					},
+					RedirectURI: redirect,
 				}
 				if found.OAuth != nil {
 					flow.ClientID = found.OAuth.ClientID
 					flow.ClientSecret = found.OAuth.ClientSecret
 					flow.Scopes = found.OAuth.Scopes
 				}
+				if scopeArg != "" {
+					flow.Scopes = strings.Fields(scopeArg)
+				}
+
+				// 模式 A2：--manual 只做到「给出授权地址 + 落盘 PKCE」，不启动本地回调。
+				// 适用于服务端授权页在 CLI 场景下点不动、或回调端口不可达的情况。
+				if manual {
+					prep, err := mcp.PrepareAuthorization(ctxpkg.Background(), flow)
+					if err != nil {
+						return "", fmt.Errorf("授权准备失败: %w", err)
+					}
+					pendingPath, err := prep.Save()
+					if err != nil {
+						return "", fmt.Errorf("保存待完成授权状态失败: %w", err)
+					}
+					if err := builtins.OpenInBrowser(prep.AuthURL); err != nil {
+						// 打不开浏览器不是错误，地址已经打印在结果里
+						_ = err
+					}
+					return fmt.Sprintf("手动授权模式（不会等回调）\n\n"+
+						"  1) 在浏览器打开授权地址（已尝试自动打开）：\n     %s\n\n"+
+						"     client_id: %s\n     redirect_uri: %s\n     待完成状态: %s\n\n"+
+						"  2) 完成授权后，浏览器会跳转到 redirect_uri（本地没有服务，页面打不开是正常的），\n"+
+						"     把**地址栏里那整段 URL** 复制回来执行：\n"+
+						"     /mcp auth %s --code '<粘贴整段URL或code>'\n\n"+
+						"  提示：若服务端授权页点不动，可在页面控制台直接调它的授权接口拿 code（见文档）。\n"+
+						"  资源元数据: %s\n  授权服务器: %s",
+						prep.AuthURL, prep.ClientID, prep.RedirectURI, pendingPath, name, prep.ResourceMeta, prep.Issuer), nil
+				}
+
+				// 模式 A：自动模式，起本地回调、打开浏览器、等回调。
+				var authURL string
+				flow.OnAuthURL = func(u string) {
+					authURL = u
+					fmt.Fprintf(os.Stderr, "\n请在浏览器中完成授权（若没自动弹出，请手动打开）：\n%s\n", u)
+					if err := builtins.OpenInBrowser(u); err != nil {
+						fmt.Fprintf(os.Stderr, "（无法自动打开浏览器：%v）\n", err)
+					}
+					fmt.Fprintln(os.Stderr, "等待授权回调中…（最长 5 分钟，Ctrl-C 可取消；服务端授权页点不动时改用 --manual）")
+				}
 				res, err := mcp.Authorize(ctxpkg.Background(), flow)
 				if err != nil {
 					msg := fmt.Sprintf("✗ OAuth 授权失败: %v", err)
 					if authURL != "" {
-						msg += "\n  授权地址（可重试）: " + authURL
+						msg += "\n  本次授权地址: " + authURL
 					}
 					return "", errors.New(msg)
 				}
@@ -3067,17 +3170,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				if runtimeMCPRegistry != nil {
 					runtimeMCPRegistry.Reload(servers)
 				}
-				left := "无过期时间"
-				if !res.Tokens.ExpiresAt.IsZero() {
-					left = time.Until(res.Tokens.ExpiresAt).Round(time.Minute).String()
-				}
-				return fmt.Sprintf("✓ server %q 授权成功\n"+
-					"  token 文件: %s\n"+
-					"  access_token 剩余: %s（到期自动用 refresh_token 续期）\n"+
-					"  授权服务器: %s\n"+
-					"  资源元数据: %s\n"+
-					"\n现在 mcp_call 会自动带 Bearer token；之前失败过的调用再试一次即可。",
-					name, res.TokenFilePath, left, res.Issuer, res.ResourceMeta), nil
+				return mcpAuthSuccessText(name, res), nil
 
 			case "unauth":
 				if len(fields) < 2 {

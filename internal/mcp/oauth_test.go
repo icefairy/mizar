@@ -386,3 +386,144 @@ func asAuthError(err error, target **AuthError) bool {
 	}
 	return false
 }
+
+// TestManualAuthorizationFlow 手动模式：Prepare 给出授权地址并落盘 PKCE，
+// 用户在浏览器里拿到 code 后由 Complete 换 token。
+func TestManualAuthorizationFlow(t *testing.T) {
+	t.Setenv("MIZAR_OAUTH_DIR", t.TempDir())
+	f := newFakeOAuthServer(t)
+	f.mcp401NoMetadata = true
+
+	prep, err := PrepareAuthorization(context.Background(), AuthFlow{
+		Server:      "fake",
+		ResourceURL: f.srv.URL + "/mcp",
+		RedirectURI: "http://127.0.0.1:14550/callback",
+	})
+	if err != nil {
+		t.Fatalf("PrepareAuthorization: %v", err)
+	}
+	if prep.Verifier == "" || prep.State == "" || prep.ClientID == "" {
+		t.Fatalf("prep 字段不完整: %+v", prep)
+	}
+	if _, err := prep.Save(); err != nil {
+		t.Fatalf("prep.Save: %v", err)
+	}
+	// 重新读回（模拟另一个进程）
+	back, err := LoadPendingAuth("fake")
+	if err != nil {
+		t.Fatalf("LoadPendingAuth: %v", err)
+	}
+	if back.Verifier != prep.Verifier {
+		t.Fatalf("verifier 没持久化住: %q vs %q", back.Verifier, prep.Verifier)
+	}
+
+	// 模拟用户在浏览器里走完授权页：不跟随跳转，只取 Location 里的 code。
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := noFollow.Get(prep.AuthURL)
+	if err != nil {
+		t.Fatalf("请求授权地址失败: %v", err)
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		t.Fatalf("授权端点没有回跳 Location（status=%d）", resp.StatusCode)
+	}
+	// 用户把整段回调 URL 粘回来
+	if got := ExtractAuthCode(loc); got != "the-code" {
+		t.Fatalf("从回调 URL 提取 code 失败: %q → %q", loc, got)
+	}
+	res, err := CompleteAuthorization(context.Background(), back, loc)
+	if err != nil {
+		t.Fatalf("CompleteAuthorization: %v", err)
+	}
+	if res.Tokens.AccessToken != "tok-1" {
+		t.Fatalf("token 不对: %+v", res.Tokens)
+	}
+	// 完成后 pending 应被清理
+	if _, err := LoadPendingAuth("fake"); err == nil {
+		t.Fatal("Complete 之后 pending 文件应已删除")
+	}
+}
+
+// TestExtractAuthCode 支持裸 code / 完整 URL / query 片段三种粘贴形态。
+func TestExtractAuthCode(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"abc123", "abc123"},
+		{"  'abc123' ", "abc123"},
+		{"http://127.0.0.1:14550/callback?code=xyz&state=s1", "xyz"},
+		{"http://127.0.0.1:1/calQ?error=unsupported_response_type", ""},
+		{"code=xyz&state=s1", "xyz"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := ExtractAuthCode(c.in); got != c.want {
+			t.Errorf("ExtractAuthCode(%q)=%q want %q", c.in, got, c.want)
+		}
+	}
+	if got := ExtractAuthState("http://127.0.0.1:14550/callback?code=xyz&state=s1"); got != "s1" {
+		t.Errorf("ExtractAuthState=%q want s1", got)
+	}
+}
+
+// TestPendingAuthExpiry 超过 TTL 的 pending 应被拒绝并提示重跑。
+func TestPendingAuthExpiry(t *testing.T) {
+	t.Setenv("MIZAR_OAUTH_DIR", t.TempDir())
+	p := &AuthPrep{Server: "fake", Verifier: "v", State: "s", CreatedAt: time.Now().Add(-2 * pendingAuthTTL)}
+	if _, err := p.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := LoadPendingAuth("fake"); err == nil {
+		t.Fatal("过期的 pending 应报错")
+	} else if !strings.Contains(err.Error(), "--manual") {
+		t.Fatalf("错误信息应提示重跑 --manual，实际: %v", err)
+	}
+}
+
+// TestClientIDReuseRequiresSameRedirectURI 动态注册的 client 绑定 redirect_uri，
+// 回调地址变了必须重新注册，否则授权必然失败。
+func TestClientIDReuseRequiresSameRedirectURI(t *testing.T) {
+	t.Setenv("MIZAR_OAUTH_DIR", t.TempDir())
+	f := newFakeOAuthServer(t)
+	f.mcp401NoMetadata = true
+	ctx := context.Background()
+
+	if _, err := SaveOAuthTokens(&OAuthTokens{
+		Server:        "fake",
+		TokenEndpoint: f.srv.URL + "/mcp/oauth/token",
+		ClientID:      "old-client",
+		RedirectURI:   "http://localhost:14550/callback",
+		AccessToken:   "tok-1",
+		ExpiresAt:     time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("SaveOAuthTokens: %v", err)
+	}
+
+	// 回调地址一致 → 复用
+	p1, err := PrepareAuthorization(ctx, AuthFlow{
+		Server: "fake", ResourceURL: f.srv.URL + "/mcp",
+		RedirectURI: "http://localhost:14550/callback",
+	})
+	if err != nil {
+		t.Fatalf("PrepareAuthorization: %v", err)
+	}
+	if p1.ClientID != "old-client" {
+		t.Fatalf("redirect_uri 一致时应复用 client_id，实际 %q", p1.ClientID)
+	}
+
+	// 回调地址变了 → 重新注册
+	p2, err := PrepareAuthorization(ctx, AuthFlow{
+		Server: "fake", ResourceURL: f.srv.URL + "/mcp",
+		RedirectURI: "http://127.0.0.1:45057/callback",
+	})
+	if err != nil {
+		t.Fatalf("PrepareAuthorization: %v", err)
+	}
+	if p2.ClientID == "old-client" {
+		t.Fatal("redirect_uri 变化后不应复用旧 client_id（会绑定失败）")
+	}
+	if p2.ClientID != "test-client" {
+		t.Fatalf("应走动态注册拿到新 client_id，实际 %q", p2.ClientID)
+	}
+}

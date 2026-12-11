@@ -235,3 +235,41 @@ Mizar 会：
 - **服务端不支持 DCR**：在 `oauth.client_id` 里手填预分配的 `client_id`。
 - **stdio server 不支持 `auth: "oauth"`**：stdio server 在本地自己完成鉴权，
   这类报错是预期行为。
+
+### 7.6 手动授权模式（`--manual` / `--code`）
+
+有些服务端的授权页在纯 CLI 场景下走不通——比如 ONES 的授权页需要选「生效团队」、
+勾 scope 才能点「同意」，并且它把授权请求转给前端页面再回调内部接口。这时自动模式
+（本地起回调 + 等回调）会等不到结果。手动模式把它拆成两次命令：
+
+```bash
+/mcp auth ones --manual          # 1) 打印授权地址 + 把 PKCE verifier 落盘
+#   → 浏览器里完成授权（页面跳到 redirect_uri 打不开是正常的，看地址栏）
+/mcp auth ones --code '<粘贴整段回调URL或裸code>'
+```
+
+- pending 状态存在 `~/.mizar/mcp_oauth/<server>.pending.json`（0600，30 分钟过期）；
+- `--code` 接受整段回调 URL、`code=xxx&state=yyy` 片段、或裸 code；
+- 若粘贴的是 `?error=xxx` 的错误回调，会直接告诉你服务端返回了什么，并提示原因；
+- 手动模式默认 `redirect_uri = http://localhost:14550/callback`，可用
+  `--redirect <uri>` 覆盖（**必须与该 client 注册时提交的一致**）。
+
+> ⚠️ 动态注册（DCR）出来的 client 通常绑定固定的 `redirect_uri`。本实现只在
+> 「本次 redirect_uri 与上次注册的一致」时复用 `client_id`，否则重新注册——
+> 否则会出现「授权页看着正常、点同意就报错」的诡异现象。
+
+### 7.7 ONES 这类「前端授权页」服务端的已知限制
+
+ONES（`http://172.16.11.7:30011/mcp`）的 `/mcp/oauth/authorize` 是**纯透传**：
+302 到 `/#/mcp/oauth/authorize?...` 由前端 SPA 接管，前端点「同意」后 POST 内部接口
+`/project/api/ones-project/team/<team>/copilot_setting/mcp_authorize` 才真正签发 code。
+因此：
+
+- 标准 CLI 自动授权在 ONES 上**不可靠**，回调里可能收到
+  `?error=unsupported_response_type` 之类的错误——那是前端/内部接口给的结果，
+  不是标准 OAuth 端点返回的；
+- 可行做法：`--manual` 拿授权地址，在浏览器里完成（必要时直接在页面控制台调
+  `mcp_authorize` 接口，参数见 `agentrium/tools/ones-oauth/README.md` 的 plan B），
+  拿到 code 后 `--code` 换 token；
+- token 拿到后，后续 `mcp_call` 与自动续期都是标准 OAuth 流程，工作正常
+  （实测 68 个工具可列、refresh 成功且 refresh_token 会轮换）。

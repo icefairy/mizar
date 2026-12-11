@@ -5,13 +5,25 @@ package mcp
 // 为什么不放在 mcp_call 里自动做：授权需要用户本人去浏览器点，mcp_call 若在这里
 // 挂着等回调，整个工具调用（以及 agent 的主循环）会被卡住数分钟。显式命令更可控：
 // 用户看得见「请打开这个地址」，授权完成后 token 落盘，之后 mcp_call 全程无感。
+//
+// 流程被拆成两半，为了支持「手动授权码」这一兜底路径：
+//
+//	PrepareAuthorization  → 发现 / client_id / PKCE / 授权地址（不需要等用户）
+//	CompleteAuthorization → 拿 code 换 token 并落盘
+//
+// 服务端授权页不可用时（例如 ONES 的授权页依赖团队下拉等复杂交互，CLI 用户点不
+// 动），用户可以用 `--manual` 只做 Prepare，自己在浏览器里想办法拿到 code（控制台
+// 调一次接口也行），再用 `--code` 做 Complete。两边通过 pending 文件交接。
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -30,11 +42,13 @@ type AuthFlow struct {
 	Scopes []string
 	// ClientName 动态注册时展示的名字。
 	ClientName string
-	// ListenAddr 本地回调监听地址，默认 127.0.0.1:0（随机端口）。
+	// ListenAddr 自动模式下本地回调监听地址，默认 127.0.0.1:0（随机端口）。
 	ListenAddr string
-	// Timeout 等待用户完成授权的上限，默认 5 分钟。
+	// RedirectURI 手动模式下的回调地址（自动模式由监听端口算出）。留空用默认值。
+	RedirectURI string
+	// Timeout 自动模式等待用户完成授权的上限，默认 5 分钟。
 	Timeout time.Duration
-	// OnAuthURL 必填：拿到授权地址后交给用户（打印/打开浏览器）。
+	// OnAuthURL 自动模式必填：拿到授权地址后交给用户（打印/打开浏览器）。
 	OnAuthURL func(authURL string)
 	// HTTPClient 可注入的 HTTP 客户端（测试用）。
 	HTTPClient *http.Client
@@ -49,45 +63,48 @@ type AuthResult struct {
 	TokenFilePath string
 }
 
-const defaultAuthTimeout = 5 * time.Minute
+// AuthPrep 授权中间状态。自动模式下只在内存里用；手动模式下会落盘，
+// 让 `--code` 那一次进程能接着用同一个 PKCE verifier / client_id。
+type AuthPrep struct {
+	Server        string    `json:"server"`
+	ResourceURL   string    `json:"resource_url"`
+	Resource      string    `json:"resource"`
+	Issuer        string    `json:"issuer"`
+	AuthEndpoint  string    `json:"authorization_endpoint"`
+	TokenEndpoint string    `json:"token_endpoint"`
+	RegEndpoint   string    `json:"registration_endpoint,omitempty"`
+	ClientID      string    `json:"client_id"`
+	ClientSecret  string    `json:"client_secret,omitempty"`
+	AuthMethod    string    `json:"token_endpoint_auth_method,omitempty"`
+	Scopes        []string  `json:"scopes,omitempty"`
+	RedirectURI   string    `json:"redirect_uri"`
+	Verifier      string    `json:"code_verifier"`
+	State         string    `json:"state"`
+	AuthURL       string    `json:"authorize_url"`
+	ResourceMeta  string    `json:"resource_metadata_url,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
 
-// Authorize 跑完整授权流程：发现 → 注册 → PKCE 授权 → 换 token → 落盘。
+const (
+	defaultAuthTimeout = 5 * time.Minute
+	// manualRedirectURI 手动模式默认回调地址：不启本地服务，浏览器跳过去会打不开，
+	// 但地址栏里带着 code，用户复制整段粘回 `--code` 即可。
+	manualRedirectURI = "http://localhost:14550/callback"
+	// pendingAuthTTL pending 文件过期时间（授权码本身寿命通常只有几分钟）。
+	pendingAuthTTL = 30 * time.Minute
+)
+
+// Authorize 跑完整自动授权：发现 → 注册 → PKCE 授权 → 本地回调 → 换 token → 落盘。
 func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
-	if strings.TrimSpace(f.Server) == "" {
-		return nil, fmt.Errorf("Authorize: server 名不能为空")
-	}
-	if strings.TrimSpace(f.ResourceURL) == "" {
-		return nil, fmt.Errorf("Authorize: resourceURL 不能为空")
-	}
 	if f.OnAuthURL == nil {
 		return nil, fmt.Errorf("Authorize: OnAuthURL 不能为空（需要把授权地址交给用户）")
-	}
-	hc := f.HTTPClient
-	if hc == nil {
-		hc = defaultOAuthClient()
-	}
-	clientName := f.ClientName
-	if clientName == "" {
-		clientName = "Mizar"
 	}
 	timeout := f.Timeout
 	if timeout <= 0 {
 		timeout = defaultAuthTimeout
 	}
 
-	// 1) 发现：先探 401 线索，再走 RFC 9728 有序 fallback 取资源元数据。
-	challenge := ProbeAuthChallenge(ctx, f.ResourceURL, hc)
-	prm, prmURL, err := DiscoverResource(ctx, f.ResourceURL, challenge, hc)
-	if err != nil {
-		return nil, err
-	}
-	issuer := prm.AuthorizationServers[0]
-	asMeta, err := DiscoverAuthServer(ctx, issuer, hc)
-	if err != nil {
-		return nil, err
-	}
-
-	// 2) 起本地回调 server（授权码回跳到这里）。
+	// 先占端口，redirect_uri 必须与动态注册时提交的一致。
 	listenAddr := f.ListenAddr
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:0"
@@ -97,49 +114,14 @@ func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 		return nil, fmt.Errorf("启动本地回调服务 %s: %w", listenAddr, err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", port)
+	f.RedirectURI = fmt.Sprintf("http://127.0.0.1:%d/callback", port)
 
-	// 3) client_id：显式配置 > 上次授权保存的 > 动态注册。
-	clientID, clientSecret, authMethod := f.ClientID, f.ClientSecret, "none"
-	if clientID == "" && asMeta.RegistrationEndpoint != "" {
-		if old, lerr := LoadOAuthTokens(f.Server); lerr == nil && old.ClientID != "" &&
-			old.TokenEndpoint == asMeta.TokenEndpoint {
-			clientID, clientSecret, authMethod = old.ClientID, old.ClientSecret, old.TokenEndpointAuthMethod
-		}
-	}
-	if clientID == "" {
-		clientID, clientSecret, authMethod, err = RegisterClient(ctx, asMeta.RegistrationEndpoint, clientName, redirectURI, f.Scopes, hc)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if clientSecret != "" && authMethod == "" {
-		authMethod = "client_secret_post"
-	}
-
-	// 4) PKCE + state。
-	verifier, err := newCodeVerifier()
+	prep, err := PrepareAuthorization(ctx, f)
 	if err != nil {
-		return nil, err
-	}
-	state, err := newState()
-	if err != nil {
+		_ = ln.Close()
 		return nil, err
 	}
 
-	authURL, err := buildAuthorizeURL(asMeta.AuthorizationEndpoint, url.Values{
-		"response_type":         {"code"},
-		"client_id":             {clientID},
-		"redirect_uri":          {redirectURI},
-		"code_challenge":        {codeChallengeS256(verifier)},
-		"code_challenge_method": {"S256"},
-		"state":                 {state},
-	}, prm.Resource, f.Scopes)
-	if err != nil {
-		return nil, err
-	}
-
-	// 5) 等回调。
 	resCh := make(chan callbackResult, 1)
 	srv := &http.Server{Handler: callbackHandler(resCh)}
 	go func() { _ = srv.Serve(ln) }()
@@ -149,7 +131,7 @@ func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	f.OnAuthURL(authURL)
+	f.OnAuthURL(prep.AuthURL)
 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -157,43 +139,176 @@ func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 	select {
 	case cb = <-resCh:
 	case <-waitCtx.Done():
-		return nil, fmt.Errorf("等待授权回调超时（%s）：没收到 %s 的回跳请求。可能是授权页未完成、或回调端口被拦", timeout, redirectURI)
+		return nil, fmt.Errorf("等待授权回调超时（%s）：没收到 %s 的回跳请求。\n"+
+			"  可能是授权页未完成、或回调端口被拦。若服务端授权页在 CLI 场景下点不动，"+
+			"可改用手动模式：/mcp auth %s --manual", timeout, prep.RedirectURI, f.Server)
 	}
 	if cb.errMsg != "" {
-		return nil, fmt.Errorf("授权被拒绝或失败: %s", cb.errMsg)
+		return nil, fmt.Errorf("授权被拒绝或失败: %s\n"+
+			"  若这是服务端授权页（而非 OAuth 端点）返回的错误，多为其页面交互限制所致，"+
+			"可改用手动模式：/mcp auth %s --manual", cb.errMsg, f.Server)
 	}
-	if cb.state != state {
+	if cb.state != prep.State {
 		return nil, fmt.Errorf("授权回调 state 不匹配（防 CSRF 校验失败）")
 	}
 	if cb.code == "" {
 		return nil, fmt.Errorf("授权回调未带 code")
 	}
+	return CompleteAuthorization(ctx, prep, cb.code)
+}
 
-	// 6) 换 token 并落盘。
+// PrepareAuthorization 只做授权前准备：发现元数据 → 取 client_id → 生成 PKCE → 拼地址。
+// 不监听端口、不等待用户，因此可以落盘后由另一个进程/另一次命令接着完成。
+func PrepareAuthorization(ctx context.Context, f AuthFlow) (*AuthPrep, error) {
+	if strings.TrimSpace(f.Server) == "" {
+		return nil, fmt.Errorf("Authorize: server 名不能为空")
+	}
+	if strings.TrimSpace(f.ResourceURL) == "" {
+		return nil, fmt.Errorf("Authorize: resourceURL 不能为空")
+	}
+	hc := f.HTTPClient
+	if hc == nil {
+		hc = defaultOAuthClient()
+	}
+	clientName := f.ClientName
+	if clientName == "" {
+		clientName = "Mizar"
+	}
+	redirectURI := strings.TrimSpace(f.RedirectURI)
+	if redirectURI == "" {
+		redirectURI = manualRedirectURI
+	}
+
+	// 1) 发现：先探 401 线索，再走 RFC 9728 有序 fallback 取资源元数据。
+	challenge := ProbeAuthChallenge(ctx, f.ResourceURL, hc)
+	prm, prmURL, err := DiscoverResource(ctx, f.ResourceURL, challenge, hc)
+	if err != nil {
+		return nil, err
+	}
+	if len(prm.AuthorizationServers) == 0 {
+		return nil, fmt.Errorf("资源元数据没给出 authorization_servers（%s）", prmURL)
+	}
+	issuer := prm.AuthorizationServers[0]
+	asMeta, err := DiscoverAuthServer(ctx, issuer, hc)
+	if err != nil {
+		return nil, err
+	}
+	if asMeta.AuthorizationEndpoint == "" || asMeta.TokenEndpoint == "" {
+		return nil, fmt.Errorf("授权服务器元数据缺 authorization_endpoint / token_endpoint（issuer=%s）", issuer)
+	}
+
+	// 2) client_id：显式配置 > 上次授权保存的 > 动态注册。
+	clientID, clientSecret, authMethod := f.ClientID, f.ClientSecret, "none"
+	if clientID == "" {
+		if old, lerr := LoadOAuthTokens(f.Server); lerr == nil && old.ClientID != "" &&
+			old.TokenEndpoint == asMeta.TokenEndpoint {
+			// 只有回调地址与上次注册的一致才复用 client_id：动态注册的 client 通常
+			// 绑定固定 redirect_uri，端口一变就会被服务端拒绝，重新注册更省事。
+			if old.RedirectURI == "" || old.RedirectURI == redirectURI {
+				clientID, clientSecret, authMethod = old.ClientID, old.ClientSecret, old.TokenEndpointAuthMethod
+			}
+		}
+	}
+	if clientID == "" {
+		if asMeta.RegistrationEndpoint == "" {
+			return nil, fmt.Errorf("服务端既没有预置 client_id，也不支持动态注册（registration_endpoint 为空）；" +
+				"请在配置里手填 oauth.client_id")
+		}
+		clientID, clientSecret, authMethod, err = RegisterClient(ctx, asMeta.RegistrationEndpoint, clientName, redirectURI, f.Scopes, hc)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if clientSecret != "" && (authMethod == "" || authMethod == "none") {
+		authMethod = "client_secret_post"
+	}
+
+	// 3) PKCE + state。
+	verifier, err := newCodeVerifier()
+	if err != nil {
+		return nil, err
+	}
+	state, err := newState()
+	if err != nil {
+		return nil, err
+	}
+	scopes := f.Scopes
+	authURL, err := buildAuthorizeURL(asMeta.AuthorizationEndpoint, url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {codeChallengeS256(verifier)},
+		"code_challenge_method": {"S256"},
+		"state":                 {state},
+	}, prm.Resource, scopes)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AuthPrep{
+		Server:        f.Server,
+		ResourceURL:   f.ResourceURL,
+		Resource:      prm.Resource,
+		Issuer:        asMeta.Issuer,
+		AuthEndpoint:  asMeta.AuthorizationEndpoint,
+		TokenEndpoint: asMeta.TokenEndpoint,
+		RegEndpoint:   asMeta.RegistrationEndpoint,
+		ClientID:      clientID,
+		ClientSecret:  clientSecret,
+		AuthMethod:    authMethod,
+		Scopes:        scopes,
+		RedirectURI:   redirectURI,
+		Verifier:      verifier,
+		State:         state,
+		AuthURL:       authURL,
+		ResourceMeta:  prmURL,
+		CreatedAt:     time.Now(),
+	}, nil
+}
+
+// CompleteAuthorization 用授权码换 token 并落盘，同时清理 pending 文件。
+func CompleteAuthorization(ctx context.Context, p *AuthPrep, code string) (*AuthResult, error) {
+	if p == nil {
+		return nil, fmt.Errorf("CompleteAuthorization: prep 不能为空")
+	}
+	raw := code
+	code = ExtractAuthCode(code)
+	if code == "" {
+		if e := ExtractAuthError(raw); e != "" {
+			return nil, fmt.Errorf("粘贴的内容是错误回调而不是授权码：%s\n"+
+				"  这类错误通常来自服务端授权页（而非标准 OAuth 端点），多为页面交互限制所致；\n"+
+				"  建议改用 /mcp auth %s --manual 走手动模式", e, p.Server)
+		}
+		return nil, fmt.Errorf("授权码为空（可粘贴回调 URL 或裸 code）")
+	}
+	hc := defaultOAuthClient()
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
-	form.Set("code", cb.code)
-	form.Set("redirect_uri", redirectURI)
-	form.Set("client_id", clientID)
-	form.Set("code_verifier", verifier)
-	if clientSecret != "" {
-		form.Set("client_secret", clientSecret)
+	form.Set("code", code)
+	form.Set("redirect_uri", p.RedirectURI)
+	if p.ClientID != "" {
+		form.Set("client_id", p.ClientID)
 	}
-	tr, err := postTokenForm(ctx, hc, asMeta.TokenEndpoint, form)
+	form.Set("code_verifier", p.Verifier)
+	if p.ClientSecret != "" {
+		form.Set("client_secret", p.ClientSecret)
+	}
+	tr, err := postTokenForm(ctx, hc, p.TokenEndpoint, form)
 	if err != nil {
 		return nil, fmt.Errorf("用授权码换 token 失败: %w", err)
 	}
 	tokens := &OAuthTokens{
-		Server:                  f.Server,
-		Resource:                prm.Resource,
-		Issuer:                  asMeta.Issuer,
-		AuthorizationEndpoint:   asMeta.AuthorizationEndpoint,
-		TokenEndpoint:           asMeta.TokenEndpoint,
-		RegistrationEndpoint:    asMeta.RegistrationEndpoint,
-		ClientID:                clientID,
-		ClientSecret:            clientSecret,
-		TokenEndpointAuthMethod: authMethod,
-		Scopes:                  f.Scopes,
+		Server:                  p.Server,
+		Resource:                p.Resource,
+		Issuer:                  p.Issuer,
+		AuthorizationEndpoint:   p.AuthEndpoint,
+		TokenEndpoint:           p.TokenEndpoint,
+		RegistrationEndpoint:    p.RegEndpoint,
+		ClientID:                p.ClientID,
+		ClientSecret:            p.ClientSecret,
+		TokenEndpointAuthMethod: p.AuthMethod,
+		Scopes:                  p.Scopes,
+		RedirectURI:             p.RedirectURI,
 		AccessToken:             tr.AccessToken,
 		RefreshToken:            tr.RefreshToken,
 		TokenType:               tr.TokenType,
@@ -203,13 +318,119 @@ func Authorize(ctx context.Context, f AuthFlow) (*AuthResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("token 换到了但落盘失败: %w", err)
 	}
+	_ = DeletePendingAuth(p.Server)
 	return &AuthResult{
 		Tokens:        tokens,
-		ResourceMeta:  prmURL,
-		Issuer:        asMeta.Issuer,
-		RedirectURI:   redirectURI,
+		ResourceMeta:  p.ResourceMeta,
+		Issuer:        p.Issuer,
+		RedirectURI:   p.RedirectURI,
 		TokenFilePath: path,
 	}, nil
+}
+
+// ExtractAuthCode 从用户粘贴的内容里提取授权码。
+// 支持三种形态：裸 code、完整回调 URL（含 ?code=）、"code=xxx&state=yyy" 形式的 query。
+func ExtractAuthCode(input string) string {
+	s := strings.TrimSpace(input)
+	s = strings.Trim(s, "'\"<>")
+	if s == "" {
+		return ""
+	}
+	// 完整 URL：取 query 里的 code
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			if c := u.Query().Get("code"); c != "" {
+				return c
+			}
+			// 是 URL 但没有 code（比如 ?error=unsupported_response_type），不能当 code 用
+			return ""
+		}
+	}
+	// 带 code= 的 query 片段
+	if strings.Contains(s, "code=") {
+		if vs, err := url.ParseQuery(s); err == nil {
+			if c := vs.Get("code"); c != "" {
+				return c
+			}
+		}
+		// 兜底：手工截取
+		if i := strings.Index(s, "code="); i >= 0 {
+			rest := s[i+len("code="):]
+			if j := strings.IndexAny(rest, "&# \n\t"); j >= 0 {
+				rest = rest[:j]
+			}
+			return rest
+		}
+	}
+	return s
+}
+
+// ExtractAuthState 从粘贴内容里提取 state（有就用来做防呆校验）。
+func ExtractAuthState(input string) string {
+	s := strings.TrimSpace(input)
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			return u.Query().Get("state")
+		}
+	}
+	if strings.Contains(s, "state=") {
+		if vs, err := url.ParseQuery(s); err == nil {
+			return vs.Get("state")
+		}
+	}
+	return ""
+}
+
+// PendingAuthPath 手动模式 pending 文件路径。
+func PendingAuthPath(server string) string {
+	return filepath.Join(OAuthTokenDir(), sanitizeFileName(server)+".pending.json")
+}
+
+// Save 把授权中间状态落盘（0600），供后续 `--code` 复用同一个 PKCE verifier。
+func (p *AuthPrep) Save() (string, error) {
+	dir := OAuthTokenDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("创建 OAuth 目录 %s: %w", dir, err)
+	}
+	path := PendingAuthPath(p.Server)
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return "", fmt.Errorf("写入 %s: %w", path, err)
+	}
+	return path, nil
+}
+
+// LoadPendingAuth 读取手动模式的 pending 状态。
+func LoadPendingAuth(server string) (*AuthPrep, error) {
+	path := PendingAuthPath(server)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("没有 %s 的待完成授权记录（%s）；请先执行 /mcp auth %s --manual", server, path, server)
+		}
+		return nil, err
+	}
+	var p AuthPrep
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil, fmt.Errorf("解析 %s 失败: %w", path, err)
+	}
+	if !p.CreatedAt.IsZero() && time.Since(p.CreatedAt) > pendingAuthTTL {
+		return nil, fmt.Errorf("待完成授权已过期（生成于 %s，超过 %s）；请重新执行 /mcp auth %s --manual",
+			p.CreatedAt.Format(time.RFC3339), pendingAuthTTL, server)
+	}
+	return &p, nil
+}
+
+// DeletePendingAuth 删除 pending 文件（不存在时静默）。
+func DeletePendingAuth(server string) error {
+	err := os.Remove(PendingAuthPath(server))
+	if err != nil && os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 // buildAuthorizeURL 拼授权地址（保留已有 query，便于服务端带私有参数）。
@@ -268,4 +489,25 @@ func callbackHandler(resCh chan<- callbackResult) http.Handler {
 			"<h2>Mizar MCP 授权</h2><p>" + msg + "</p></body>"))
 	})
 	return mux
+}
+
+// ExtractAuthError 从粘贴的回调内容里提取 error（若有），用于给出可读的失败原因。
+func ExtractAuthError(input string) string {
+	s := strings.TrimSpace(input)
+	s = strings.Trim(s, "'\"<>")
+	if s == "" || !strings.Contains(s, "error=") {
+		return ""
+	}
+	vals, err := url.ParseQuery(s)
+	if err != nil {
+		vals, _ = url.ParseQuery(s[strings.Index(s, "error="):])
+	}
+	e := vals.Get("error")
+	if e == "" {
+		return ""
+	}
+	if d := vals.Get("error_description"); d != "" {
+		e += ": " + d
+	}
+	return e
 }
